@@ -10,6 +10,7 @@
 #include "tablet_setting_ai.h"
 #include "tablet_setting_wifi.h"
 #include "tablet_setting_qr_scan.h"
+#include "tablet_setting_ble.h"
 #include "tablet_setting_storage.h"
 #include "tablet_setting_apps.h"
 #include "tablet_setting.h"
@@ -51,8 +52,8 @@
 static uint32_t s_setting_last_tab;
 #endif
 
-/* Enough slots for AI + WLAN + QR + language + storage + apps + system info */
-#define SETTING_TAB_MAX 8
+/* Enough slots for AI + WLAN + QR + BLE + language + storage + apps + system info */
+#define SETTING_TAB_MAX 9
 
 static lv_result_t window_setting_init(lv_obj_t *parent);
 static void event_handler_btn_back(lv_event_t *e);
@@ -267,6 +268,12 @@ static lv_result_t window_setting_init(lv_obj_t *parent)
     lv_obj_set_style_bg_color(tab, lv_color_hex(SETTING_CONTENT_BG), 0);
     lv_obj_set_style_bg_opa(tab, LV_OPA_COVER, 0);
     lv_obj_set_style_text_color(tab, lv_color_hex(SETTING_TEXT), 0);
+
+    tab = lv_tabview_add_tab(tabview, lan("Bluetooth"));
+    lv_obj_set_style_text_font(tab, tablet_font_get_freetype_font(20), 0);
+    lv_obj_set_style_bg_color(tab, lv_color_hex(SETTING_CONTENT_BG), 0);
+    lv_obj_set_style_bg_opa(tab, LV_OPA_COVER, 0);
+    lv_obj_set_style_text_color(tab, lv_color_hex(SETTING_TEXT), 0);
 #endif
 
     tab = lv_tabview_add_tab(tabview, lan("language"));
@@ -446,6 +453,12 @@ static void fill_tab_qr(lv_obj_t *tab)
     tablet_setting_qr_scan_create(tab);
 }
 
+static void fill_tab_ble(lv_obj_t *tab)
+{
+    log_info("[setting] fill_tab_ble");
+    tablet_setting_ble_create(tab);
+}
+
 static uint32_t setting_qr_tab_index(void)
 {
     uint32_t n = 0;
@@ -454,6 +467,11 @@ static uint32_t setting_qr_tab_index(void)
 #endif
     n++; /* WLAN */
     return n; /* QR */
+}
+
+static uint32_t setting_ble_tab_index(void)
+{
+    return setting_qr_tab_index() + 1; /* Bluetooth right after QR */
 }
 
 static void sync_setting_tab(uint32_t new_idx)
@@ -477,6 +495,15 @@ static void sync_setting_tab(uint32_t new_idx)
         tablet_setting_qr_scan_close();
         if (qr_idx < SETTING_TAB_MAX)
             s_tab_created[qr_idx] = 0;
+    }
+    {
+        uint32_t ble_idx = setting_ble_tab_index();
+        if (s_setting_last_tab == ble_idx && new_idx != ble_idx) {
+            log_info("[setting] leave BLE tab -> ble_close");
+            tablet_setting_ble_close();
+            if (ble_idx < SETTING_TAB_MAX)
+                s_tab_created[ble_idx] = 0;
+        }
     }
     s_setting_last_tab = new_idx;
     s_setting_active_tab = new_idx;
@@ -525,6 +552,11 @@ static void ensure_tab_content(lv_obj_t *tabview, uint32_t idx)
     if (idx == n++) {
         s_tab_created[idx] = 1;
         fill_tab_qr(tab);
+        return;
+    }
+    if (idx == n++) {
+        s_tab_created[idx] = 1;
+        fill_tab_ble(tab);
         return;
     }
 #endif
@@ -639,6 +671,7 @@ static void event_handler_btn_back(lv_event_t *e)
     lv_refr_now(lv_display_get_default());
 
     tablet_setting_qr_scan_close();
+    tablet_setting_ble_close();
     tablet_setting_wifi_close();
     tablet_setting_apps_on_leave();
     tablet_setting_apps_reset_ui();

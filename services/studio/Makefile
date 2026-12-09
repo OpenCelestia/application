@@ -13,6 +13,16 @@ STUDIO_SRC_DIR := $(MODULE_ROOT)/src
 BUILD_DIR ?= $(MODULE_ROOT)/build
 
 CSRCS = $(wildcard $(STUDIO_SRC_DIR)/*.c)
+
+ifeq ($(CONFIG_OS_NAME), linux)
+CFLAGS += -fPIC
+else
+# Aos static image (anypi_mira_dev): no fb / evdev / fork+tar+shell, so the
+# frame / input / install agents cannot work — compile them out. studio.c
+# provides KERNEL_AOS stubs and the renamed studio_module_* entry symbols
+# (see src/studio.c); the project aos_dl.c shim dispatches by so_path name.
+CSRCS := $(filter-out %/agent_frame.c %/agent_input.c %/agent_install.c,$(CSRCS))
+endif
 OBJS := $(patsubst $(STUDIO_SRC_DIR)/%.c,$(BUILD_DIR)/src/%.o,$(CSRCS))
 
 STATIC_LIB := lib$(PROJ).a
@@ -36,7 +46,14 @@ $(shell mkdir -p $(BUILD_DIR))
 
 all: target install
 
+# The shared lib only exists for Linux products (nova: real dlopen at runtime).
+# Aos products are statically linked; libstudio.a is pulled into user.elf by
+# the project's aos_dl.c shim references.
+ifeq ($(CONFIG_OS_NAME), linux)
 target: $(TARGET) $(TARGET_SO)
+else
+target: $(TARGET)
+endif
 
 $(TARGET): $(OBJS)
 	@mkdir -p $(dir $(TARGET))
@@ -51,10 +68,6 @@ STUDIO_SHLIB_LIBS := -Wl,-rpath,/usr/lib \
 $(TARGET_SO): $(OBJS)
 	@mkdir -p $(dir $(TARGET_SO))
 	$(CC) $(CFLAGS) $(OBJS) -shared -fPIC -o $@ $(LDFLAGS) $(STUDIO_SHLIB_LIBS)
-else
-$(TARGET_SO): $(OBJS)
-	@mkdir -p $(dir $(TARGET_SO))
-	$(CC) $(CFLAGS) $(OBJS) -shared -fPIC -o $@ $(LDFLAGS)
 endif
 
 $(BUILD_DIR)/src/%.o: $(STUDIO_SRC_DIR)/%.c

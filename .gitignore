@@ -1,6 +1,7 @@
-
-
-# Commercial cloud SDK binaries. Not covered by Apache-2.0.
-cloud/aliyun/aliyun_sdk/lib/*.a
-cloud/volc_engine/lib/*.so
-cloud/**/*.bak
+.mimosa/
+packages/tablet/emu/app/*.o
+packages/tablet/emu/app/*.d
+packages/tablet/emu/emu/libemu_app.so
+# rebuilt orphan tool + pad build product resurrected by merges once — keep untracked
+packages/tablet/emu/emu/nescheck_tool
+packages/tablet/emu/pad/nimble_hogp

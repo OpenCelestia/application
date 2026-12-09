@@ -371,6 +371,20 @@ static struct lan_info_t g_chinese[] =
     {"AI options", "算法选项"},
     {"Backlight", "背光"},
     {"WLAN", "无线网络"},
+    {"Bluetooth", "蓝牙"},
+    {"BLE controller", "BLE 控制器"},
+    {"BLE MAC", "BLE 地址"},
+    {"BLE adv", "BLE 广播"},
+    {"Advertising", "广播中"},
+    {"Adv off", "未广播"},
+    {"nRF search hint", "nRF Connect 按广播名称搜索（启动蓝牙后）"},
+    {"BLE ops unavailable", "BLE 接口不可用"},
+    {"Last op", "最近操作"},
+    {"BLE start", "启动蓝牙"},
+    {"BLE stop", "停止蓝牙"},
+    {"Ready", "就绪"},
+    {"Not ready", "未就绪"},
+    {"Idle", "空闲"},
     {"language", "语言"},
     {"config ok", "配置完成"},
     {"ok", "确定"},
@@ -1030,8 +1044,9 @@ lv_obj_t *tablet_create_top(lv_obj_t *parent, const char *label, lv_event_cb_t b
     /* Title only. No on-screen back control: leaving the app is the home bar. */
     lv_font_t *font = tablet_font_get_freetype_font(GUI_SCALE(40));
     if (NULL == font)
-    {
-        LV_LOG_ERROR("failed to get freetype font\n");
+        font = tablet_font_get_montserrat_font(GUI_SCALE(28));
+    if (NULL == font) {
+        LV_LOG_ERROR("failed to get any title font\n");
         lv_obj_delete(bar);
         return NULL;
     }

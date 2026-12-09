@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: Apache-2.0
 /*
  * Copyright (C) 2026 Guangzhou Anyka Microelectronics Co., Ltd.
  *
@@ -12,6 +12,10 @@
 
 #include "log.h"
 #include "rtsp_protocol.h"
+
+#ifndef IPC_CAM_RTSP_BIND_IFACE
+#define IPC_CAM_RTSP_BIND_IFACE "wlan0"
+#endif
 
 static rtsp_protocol_t *s_rtsp;
 static int s_running;
@@ -41,6 +45,9 @@ int ipc_cam_rtsp_start(void)
         return -1;
     }
 
+    /* Bind listen socket to wlan0 IPv4 (AOS INADDR_ANY can stick to first netif). */
+    rtsp_protocol_set_bind_iface(IPC_CAM_RTSP_BIND_IFACE);
+
     ret = s_rtsp->ops->server->start((rtsp_protocol_context_t *)s_rtsp);
     if (ret != 0) {
         log_warn("rtsp server start failed (ret=%d)", ret);
@@ -50,7 +57,8 @@ int ipc_cam_rtsp_start(void)
     }
 
     s_running = 1;
-    log_info("rtsp server started");
+    log_info("rtsp server started on %s — play rtsp://<ip>:554/vs0 (TCP interleaved forced for UDP SETUP)",
+             IPC_CAM_RTSP_BIND_IFACE);
     rtsp_protocol_log_suggested_urls();
     return 0;
 }

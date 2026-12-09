@@ -1,5 +1,3 @@
-<p align="right"><b>English</b> | <a href="README.zh-CN.md">中文</a></p>
-
 # Luna Application: `camera` (Photo / Preview)
 
 - Built as standalone `libcamera_app.so` (naming aligned with `application/packages/tablet/camera` `app.json`).

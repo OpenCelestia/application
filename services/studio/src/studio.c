@@ -31,6 +31,27 @@
 
 #include "studio_internal.h"
 
+/*
+ * Aos static image (mira): entry symbols are renamed so they cannot collide
+ * with ipc_cam's module_init/module_start in the single user.elf link; the
+ * project's aos_dl.c dlopen shim dispatches by so_path name (libstudio.so ->
+ * studio_module_init / studio_module_start).
+ */
+#ifdef KERNEL_AOS
+#define SA_INIT_NAME studio_module_init
+#define SA_START_NAME studio_module_start
+#define SA_EXIT_NAME studio_module_exit
+#else
+#define SA_INIT_NAME module_init
+#define SA_START_NAME module_start
+#define SA_EXIT_NAME module_exit
+#endif
+
+/* alios socket API has no close-on-exec flag */
+#ifndef SOCK_CLOEXEC
+#define SOCK_CLOEXEC 0
+#endif
+
 /*********************
  *   STATIC PROTOTYPES
  **********************/
@@ -767,12 +788,21 @@ static char *build_hello_json(void)
     sa_frame_get_params(&fps, &scale);
 
     cJSON *root = cJSON_CreateObject();
+#ifdef KERNEL_AOS
+    /* headless aos image: no fb/evdev/shell/reboot — only file channel works */
+    cJSON_AddStringToObject(root, "device", "mira");
+#else
     cJSON_AddStringToObject(root, "device", "nova");
+#endif
     cJSON_AddStringToObject(root, "agent", STUDIO_VERSION);
     cJSON_AddNumberToObject(root, "fps", fps);
     cJSON_AddNumberToObject(root, "scale", scale);
     cJSON *caps = cJSON_AddArrayToObject(root, "caps");
+#ifdef KERNEL_AOS
+    const char *cap_names[] = {"file"};
+#else
     const char *cap_names[] = {"metrics", "log", "frame", "exec", "file", "app", "snapshot", "reboot"};
+#endif
     for (size_t i = 0; i < sizeof(cap_names) / sizeof(cap_names[0]); i++)
         cJSON_AddItemToArray(caps, cJSON_CreateString(cap_names[i]));
     if (sa_frame_probe(&w, &h) == 0 && w > 0)
@@ -787,6 +817,7 @@ static char *build_hello_json(void)
 }
 
 /* run a shell command, capture stdout+stderr (up to cap); returns exit code or -1 */
+#ifndef KERNEL_AOS
 static int run_capture(const char *cmd, char *out, size_t cap)
 {
     FILE *fp = popen(cmd, "r");
@@ -809,9 +840,17 @@ static int run_capture(const char *cmd, char *out, size_t cap)
     int rc = pclose(fp);
     return WIFEXITED(rc) ? WEXITSTATUS(rc) : -1;
 }
+#endif /* !KERNEL_AOS */
 
 static void handle_exec(struct sa_client *c, const uint8_t *payload, uint32_t len)
 {
+#ifdef KERNEL_AOS
+    (void)payload;
+    (void)len;
+    /* no shell/fork on the aos static image — popen would reference fork() */
+    sa_send_json(c, SA_PT_ERR, "{\"error\":\"exec unsupported on aos image\"}");
+    return;
+#else
     cJSON *req = cJSON_ParseWithLength((const char *)payload, len);
     const char *cmd = req ? cJSON_GetStringValue(cJSON_GetObjectItem(req, "cmd")) : NULL;
     if (!cmd || !cmd[0])
@@ -844,6 +883,23 @@ static void handle_exec(struct sa_client *c, const uint8_t *payload, uint32_t le
     {
         sa_send_json(c, SA_PT_EXEC_RESULT, json);
         cJSON_free(json);
+    }
+#endif /* KERNEL_AOS */
+}
+
+/* native mkdir -p (no shell/fork — works on the aos image too) */
+static void sa_mkdir_p(const char *path)
+{
+    char buf[300];
+    size_t len = strlen(path);
+    if (len == 0 || len >= sizeof(buf))
+        return;
+    memcpy(buf, path, len + 1);
+    for (char *slash = strchr(buf + 1, '/'); slash; slash = strchr(slash + 1, '/'))
+    {
+        *slash = 0;
+        mkdir(buf, 0755); /* EEXIST is fine */
+        *slash = '/';
     }
 }
 
@@ -929,9 +985,7 @@ static void handle_file_put(struct sa_client *c, const uint8_t *payload, uint32_
     }
 
     /* dirs of the target may not exist yet */
-    char mkdir_cmd[300];
-    snprintf(mkdir_cmd, sizeof(mkdir_cmd), "mkdir -p \"$(dirname '%s')\"", path);
-    run_capture(mkdir_cmd, NULL, 0);
+    sa_mkdir_p(path);
 
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     if (fd < 0)
@@ -956,6 +1010,13 @@ static void handle_file_put(struct sa_client *c, const uint8_t *payload, uint32_
 
 static void handle_app_push(struct sa_client *c, const uint8_t *payload, uint32_t len)
 {
+#ifdef KERNEL_AOS
+    (void)payload;
+    (void)len;
+    /* agent_install.c needs fork/tar/shell — not compiled on the aos image */
+    sa_send_json(c, SA_PT_ERR, "{\"error\":\"app_push unsupported on aos image\"}");
+    return;
+#else
     if (len < 8)
     {
         sa_send_json(c, SA_PT_ERR, "{\"error\":\"app_push: short payload\"}");
@@ -986,6 +1047,7 @@ static void handle_app_push(struct sa_client *c, const uint8_t *payload, uint32_
         sa_send_json(c, SA_PT_APP_RESULT, json);
         cJSON_free(json);
     }
+#endif /* KERNEL_AOS */
 }
 
 static void handle_sub(struct sa_client *c, const uint8_t *payload, uint32_t len)
@@ -1068,11 +1130,17 @@ static void handle_sub(struct sa_client *c, const uint8_t *payload, uint32_t len
 
 static void handle_reboot(struct sa_client *c)
 {
+#ifdef KERNEL_AOS
+    /* no uspace reboot path on the aos image (see alios/compat/sys/reboot.h) */
+    sa_send_json(c, SA_PT_ERR, "{\"error\":\"reboot unsupported on aos image\"}");
+    return;
+#else
     sa_send_json(c, SA_PT_EXEC_RESULT, "{\"ok\":true,\"out\":\"rebooting\"}");
     AG_LOGI("reboot requested by PC client");
     usleep(200 * 1000);
     sync();
     reboot(RB_AUTOBOOT);
+#endif
 }
 
 static int handle_frame(struct sa_client *c, uint32_t type, const uint8_t *payload, uint32_t len)
@@ -1286,13 +1354,63 @@ static void *accept_thread(void *arg)
 
 /* ---------------- module lifecycle ---------------- */
 
-int module_init(const char *config_path)
+/*
+ * Aos stubs: the headless mira image has no fb, evdev or JPEG encoder, so
+ * agent_frame.c / agent_input.c / agent_install.c are not compiled; these
+ * stubs keep the protocol answering with an explicit failure.
+ */
+#ifdef KERNEL_AOS
+int sa_frame_init(int *out_w, int *out_h)
+{
+    (void)out_w;
+    (void)out_h;
+    return -1;
+}
+
+int sa_frame_probe(int *out_w, int *out_h)
+{
+    (void)out_w;
+    (void)out_h;
+    return -1;
+}
+
+void sa_frame_set_params(int fps, int scale)
+{
+    (void)fps;
+    (void)scale;
+}
+
+void sa_frame_get_params(int *fps, int *scale)
+{
+    *fps = 0;
+    *scale = 1;
+}
+
+int sa_frame_grab(uint8_t **jpeg, uint32_t *len)
+{
+    (void)jpeg;
+    (void)len;
+    return -1;
+}
+
+int sa_input_touch(int x, int y, int down, int sw, int sh)
+{
+    (void)x;
+    (void)y;
+    (void)down;
+    (void)sw;
+    (void)sh;
+    return -1;
+}
+#endif /* KERNEL_AOS */
+
+int SA_INIT_NAME(const char *config_path)
 {
     (void)config_path;
     return 0;
 }
 
-int module_start(void)
+int SA_START_NAME(void)
 {
     if (s_running)
         return 0;
@@ -1328,14 +1446,16 @@ int module_start(void)
     pthread_create(&s_tid_kmsg, NULL, kmsg_thread, NULL);
     pthread_create(&s_tid_syslog, NULL, syslog_thread, NULL);
 
+#ifndef KERNEL_AOS
     if (sa_frame_init(NULL, NULL) != 0)
         AG_LOGW("frame channel init failed; SNAPSHOT/FRAME disabled");
+#endif
 
     AG_LOGI("agent v%s listening on :%d", STUDIO_VERSION, SA_DEFAULT_PORT);
     return 0;
 }
 
-void module_exit(void)
+void SA_EXIT_NAME(void)
 {
     s_running = false;
     if (s_listen_fd >= 0)

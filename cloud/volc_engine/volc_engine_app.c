@@ -169,10 +169,10 @@ typedef struct
 	char asr_access_token[MAX_COMMON_LEN];
 
 // 音频生成-语音合成 APPID，前往 https://console.volcengine.com/speech/service/8 获取
-	char tts_app_id[MAX_COMMON_LEN];
+	char tts_app_id[MAX_COMMON_LEN];// = "6908411102";
 
 // 音频生成-语音合成 ACCESS TOKEN，前往 https://console.volcengine.com/speech/service/8 获取
-	char tts_access_token[MAX_COMMON_LEN];
+	char tts_access_token[MAX_COMMON_LEN];// = "qT3EUK067WsmahmpCCBeQ-Hlfdi5GZaZ";
 
 // volc engine account id
 	char account_id[MAX_COMMON_LEN];

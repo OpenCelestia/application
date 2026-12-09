@@ -341,6 +341,13 @@ static int ipc_cam_start_pipeline(void)
 
     (void)ipc_cam_storage_init();
 
+#ifdef CONFIG_APP_NEBULA
+    /* Wait for IPv4 first (DHCP often finishes during camera/audio warm). */
+    ipc_cam_ensure_wifi_for_nebula();
+    (void)ipc_cam_wait_network_ready(30);
+    ipc_cam_enable_iface_multicast("wlan0");
+#endif
+
     /* fw_video_config.json: main+sub only (no LCD preview / AI). Pass "" for
      * ai_cfg and keep AI off so configure_streams skips ai_register_hal_config. */
     if (mm->camera->load_config == NULL ||
@@ -355,12 +362,35 @@ static int ipc_cam_start_pipeline(void)
 
     ipc_cam_audio_ensure_g711a();
 
+    /* Warm main VIDEO_RECORD before first ReqMedia/RTSP client. Lazy init on
+     * first stream_reg took ~10s on mira_dev and made the first play hang/slow. */
+    if (mm->camera->stream_hold) {
+        int main_idx = 0;
+        if (mm->camera->stream_index_by_role)
+            (void)mm->camera->stream_index_by_role("main", &main_idx);
+        if (main_idx < 0)
+            main_idx = 0;
+        if (mm->camera->stream_hold(main_idx) != 0)
+            log_warn("stream_hold(main=%d) failed; first play may be slow", main_idx);
+        else
+            log_info("main stream warmed (hold=%d)", main_idx);
+    }
+
     /* Record only when TF/SD is mounted and writable; RTSP + nebula always run. */
     if (ipc_cam_storage_is_ready()) {
         if (ipc_cam_record_start() != 0)
             log_warn("record start failed; continue without local recording");
     } else {
         log_info("no SD/TF card; skip local recording");
+    }
+
+    /* Warm AI+AENC on appMain (large stack) before RTSP. Early RTSP before
+     * audio warm broke connect: PLAY/DESCRIBE hit cold audio on RtspLisRev. */
+    if (mm->audio && mm->audio->stream_enable) {
+        if (mm->audio->stream_enable(0, 1) != 0)
+            log_warn("audio stream_enable(0) warm failed; first play may open HAL late");
+        else
+            log_info("audio input warmed (stream 0)");
     }
 
     if (ipc_cam_rtsp_start() != 0) {

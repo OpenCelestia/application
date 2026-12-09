@@ -510,3 +510,175 @@ int request_rtc_api_bak(const char *http_host, const char *http_method,
     
     return 0;
 }
+int volc_authorization_test(const command_pkt *pParams, char *pcAck);
+
+
+
+
+int volc_authorization_test(const command_pkt *pParams, char *pcAck)
+{
+    // 派生签名密钥
+//       unsigned char k_date[32] = {0};
+//      unsigned char k_region[32] = {0};
+//       unsigned char k_server[32] = {0};
+//       unsigned char k_signing[32] = {0};
+       
+//       unsigned char k_date_hex[65] = {0};
+//       unsigned char k_region_hex[65] = {0};
+//       unsigned char k_server_hex[65] = {0};
+//       unsigned char k_signing_hex[65] = {0};
+
+       unsigned char* SK = "";
+      unsigned char* AK = "";
+
+
+      unsigned char* x_date = "20250329T180937Z";
+      unsigned char* http_host = "billing.volcengineapi.com";
+       unsigned char*http_method = "POST";
+
+       unsigned char* body_content = "{\"Limit\":10,\"BillPeriod\":\"2023-08\"}";
+       unsigned char* canonical_uri = "/";
+       unsigned char*canonical_query = "Action=ListBill&Version=2022-01-01";
+
+       //    CanonicalRequest = 
+       //            HTTPRequestMethod + '\n' + 
+       //            CanonicalURI + '\n' + 
+       //            CanonicalQueryString + '\n' + 
+       //            CanonicalHeaders + '\n' + 
+       //            SignedHeaders + '\n' + 
+       //            HexEncode(Hash(RequestPayload))
+       
+           char ymd_date[20] = {0};
+       
+       //    struct tm *value = localtime(&t);
+       //    sprintf(x_date, "%.4d%.2d%.2dT%.2d%.2d%.2dZ",
+       //        (1900+value->tm_year), (value->tm_mon + 1), value->tm_mday,
+       //        value->tm_hour, value->tm_min, value->tm_sec);
+       
+           strncpy(ymd_date,x_date,strlen("yyyymmdd"));
+           printf("fun=%s line=%d ymd_date:%s\n",__FUNCTION__,__LINE__,ymd_date);
+           // 1)
+           char canonical_request[MAX_BUFFER_SIZE] = {0};
+       
+           /* HexEncode(Hash(RequestPayload))  */
+           unsigned char body_hash[SHA256_DIGEST_LENGTH];
+           hash_sha256(body_content, body_hash);
+           char body_hash_hex[65] = {0};
+           bin2hex(body_hash, SHA256_DIGEST_LENGTH, body_hash_hex);
+       
+           char canonical_headers[512] = {0};
+           snprintf(canonical_headers, sizeof(canonical_headers),
+                    "host:%s\nx-date:%s\n",http_host, x_date);
+       
+           /* SignedHeaders  */     
+           const char *signed_headers = "host;x-date";
+       
+           /* all  */  
+           snprintf(canonical_request, sizeof(canonical_request),
+                    "%s\n%s\n%s\n%s\n%s\n%s",
+                    http_method, canonical_uri, canonical_query, 
+                    canonical_headers, signed_headers, body_hash_hex);
+       
+       
+       
+       //    StringToSign =
+       //            Algorithm + '\n' +
+       //            RequestDate + '\n' +
+       //            CredentialScope + '\n' +
+       //            HexEncode(Hash(CanonicalRequest))
+       
+           // 步骤2：创建待签字符串
+           char string_to_sign[MAX_BUFFER_SIZE] = {0};
+           char credential_scope[50] = {0};
+           
+           strcpy(credential_scope, ymd_date);
+       
+           strcat(credential_scope, "/cn-beijing/billing/request");
+       
+           unsigned char canonical_request_hash[SHA256_DIGEST_LENGTH];
+           hash_sha256(canonical_request, canonical_request_hash);
+           char hashed_canonical_request[65] = {0};
+           bin2hex(canonical_request_hash, SHA256_DIGEST_LENGTH, hashed_canonical_request);
+       
+           snprintf(string_to_sign, sizeof(string_to_sign),
+                    "HMAC-SHA256\n%s\n%s\n%s",
+                    x_date, credential_scope, hashed_canonical_request);
+       
+       
+       
+       
+       //    kSecret = Your Secret Access Key
+       //    kDate = HMAC(kSecret, Date)
+       //    kRegion = HMAC(kDate, Region)
+       //   kService = HMAC(kRegion, Service)
+       //    kSigning = HMAC(kService, "request")
+       
+           // 步骤3：构建签名
+           unsigned char signature[32] = {0};
+           char date_short[9] = {0};
+           strncpy(date_short,credential_scope,8);
+           
+           // 派生签名密钥
+           unsigned char k_date[32] = {0};
+           unsigned char k_region[32] = {0};
+           unsigned char k_server[32] = {0};
+           unsigned char k_signing[32] = {0};
+           
+           unsigned char k_date_hex[65] = {0};
+           unsigned char k_region_hex[65] = {0};
+           unsigned char k_server_hex[65] = {0};
+           unsigned char k_signing_hex[65] = {0};
+       
+           hmac_sha256((unsigned char*)SK, strlen(SK), date_short, k_date);
+           bin2hex(k_date, SHA256_DIGEST_LENGTH, k_date_hex);
+           printf("fun=%s line=%d k_date_hex=%s\n",__FUNCTION__,__LINE__,k_date_hex);
+       
+           hmac_sha256(k_date, 32, "cn-beijing", k_region);
+           bin2hex(k_region, SHA256_DIGEST_LENGTH, k_region_hex);
+           printf("fun=%s line=%d k_region_hex=%s\n",__FUNCTION__,__LINE__,k_region_hex);
+
+           hmac_sha256(k_region, 32, "billing", k_server);
+           bin2hex(k_server, SHA256_DIGEST_LENGTH, k_server_hex);
+           printf("fun=%s line=%d k_server_hex=%s\n",__FUNCTION__,__LINE__,k_server_hex);
+       
+           hmac_sha256(k_server, 32, "request", k_signing);
+           bin2hex(k_signing, SHA256_DIGEST_LENGTH, k_signing_hex);
+           printf("fun=%s line=%d k_signing_hex=%s\n",__FUNCTION__,__LINE__,k_signing_hex);
+       
+           // 计算签名
+           hmac_sha256(k_signing, 32, string_to_sign, signature);
+           char signature_hex[65] = {0};
+           bin2hex(signature, 32, signature_hex);
+       
+           printf("fun=%s line=%d signature_hex=%s\n",__FUNCTION__,__LINE__,signature_hex);
+           // 步骤4：生成Authorization头
+           char authorization[512] = {0};
+           snprintf(authorization, sizeof(authorization),
+                    "HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s",
+                    AK, credential_scope, signed_headers, signature_hex);
+      printf("fun=%s line=%d authorization=%s\n",__FUNCTION__,__LINE__,authorization);
+
+
+
+      // hmac_sha256(SK, strlen(SK), "20250329", k_date);
+       //bin2hex(k_date, SHA256_DIGEST_LENGTH, k_date_hex);
+        
+      // hmac_sha256(k_date, 32, "cn-beijing", k_region);
+       //bin2hex(k_region, SHA256_DIGEST_LENGTH, k_region_hex);
+        
+       //hmac_sha256(k_region, 32, "rtc", k_server);
+      // bin2hex(k_server, SHA256_DIGEST_LENGTH, k_server_hex);
+        
+       //hmac_sha256(k_server, 32, "request", k_signing);
+      // bin2hex(k_signing, SHA256_DIGEST_LENGTH, k_signing_hex);
+        
+       // 计算签名
+//       hmac_sha256(k_signing_hex, strlen(k_signing_hex), string_to_sign, signature);
+//       char signature_hex[65] = {0};
+//       bin2hex(signature, 32, signature_hex);
+//    printf("fun=%s line=%d signature_hex=%s\n",__FUNCTION__,__LINE__,signature_hex);
+    
+
+
+
+}

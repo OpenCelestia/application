@@ -50,8 +50,13 @@ static void *sym_ft(const char *name)
             }
             err = dlerror();
         }
-        if (!s_ft)
-            log_error("dlopen libfreetype failed (last try): %s", err ? err : "unknown");
+        if (!s_ft) {
+            static int s_ft_fail_logged;
+            if (!s_ft_fail_logged) {
+                s_ft_fail_logged = 1;
+                log_error("dlopen libfreetype failed (last try): %s", err ? err : "unknown");
+            }
+        }
     }
     if (!s_ft)
         return NULL;
@@ -85,9 +90,14 @@ static void *sym_png(const char *name)
             }
             err = dlerror();
         }
-        if (!s_png)
-            log_error("dlopen libpng failed (last=%s): %s",
-                      candidates[i ? i - 1 : 0], err ? err : "unknown");
+        if (!s_png) {
+            static int s_png_fail_logged;
+            if (!s_png_fail_logged) {
+                s_png_fail_logged = 1;
+                log_error("dlopen libpng failed (last=%s): %s",
+                          candidates[i ? i - 1 : 0], err ? err : "unknown");
+            }
+        }
     }
     if (!s_png)
         return NULL;

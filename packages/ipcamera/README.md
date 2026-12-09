@@ -1,5 +1,3 @@
-<p align="right"><a href="README.en.md">English</a> | <b>中文</b></p>
-
 # packages/ipcamera
 
 无屏（headless / `launch_mode=ipcamera`）设备类型应用壳。与 `wearable` / `tablet` 同级。

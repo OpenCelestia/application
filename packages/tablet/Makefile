@@ -291,6 +291,37 @@ install:
 			find $(APPS_INSTALL_DIR)/$$app_id -type f \( -name "*.c" -o -name "*.h" \) -delete 2>/dev/null || true; \
 		done; \
 	fi
+	@# Develop-side deploy staging: mirror each built app into the burntool /
+	@# image / rootfs install packs so device flashing picks it up (generic
+	@# over all apps; the so name comes from each app's own app.json).
+	@if [ -n "$(ENABLED_APP_DIRS)" ]; then \
+		for d in $(ENABLED_APP_DIRS); do \
+			app_id=$$(basename $$d); \
+			if [ "$$app_id" != "setting" ]; then \
+				so_file=""; \
+				if [ -f $$d/app.json ]; then \
+					so_file=`sed -n 's/.*"entry_so"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' $$d/app.json | sed 's|.*/||'`; \
+				fi; \
+				[ -n "$$so_file" ] || so_file="lib$${app_id}_app.so"; \
+				if [ -f $(APPS_INSTALL_DIR)/$$app_id/lib/$$so_file ]; then \
+					platform_dir=$$(cd $(ROOTFS_DIR)/.. && pwd); \
+					out_top=$$(cd $(ROOTFS_DIR)/../../../../.. && pwd); \
+					for dest_root in \
+						"$$platform_dir/image/install/apps" \
+						"$$platform_dir/rootfs/install/apps" \
+						"$$platform_dir/tools/burntool/install/apps" \
+						"$$out_top/burntool/install/apps"; do \
+						if [ -d "$$dest_root" ]; then \
+							rm -rf "$$dest_root/$$app_id"; \
+							mkdir -p "$$dest_root/$$app_id"; \
+							cp -a $(APPS_INSTALL_DIR)/$$app_id/. "$$dest_root/$$app_id/"; \
+							echo "Installed $$app_id -> $$dest_root/$$app_id"; \
+						fi; \
+					done; \
+				fi; \
+			fi; \
+		done; \
+	fi
 
 clean:
 	$(RM) -rf $(OBJS)

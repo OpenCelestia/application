@@ -15,10 +15,17 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <ucontext.h>
 #include <dlfcn.h>
 #include <sys/syscall.h>   /* SYS_gettid: uclibc has no gettid() wrapper */
+#include <sys/time.h>
+#include <sys/ioctl.h>
+
+#if defined(KERNEL_AOS)
+#include "wtd_ioctl.h"
+#endif
 
 #include "config.h"
 #include "hardware.h"
@@ -219,7 +226,31 @@ static void install_crash_handler(void)
     sigaction(SIGBUS, &sa, NULL);
     sigaction(SIGABRT, &sa, NULL);
     sigaction(SIGILL, &sa, NULL);
-    log_info("[CAPTRACE] crash handler installed (SIGSEGV/SIGBUS/SIGABRT/SIGILL)");
+    /* log_info here is silent: framework_init/log_write_init run later in
+     * app_main_platform_startup(). Marker is printed from main() instead. */
+}
+
+/* Console marker before log subsystem is up (boot timing). One write only. */
+void boot_mark_early(const char *msg)
+{
+    struct timeval tv;
+    char buf[160];
+    int n;
+    int fd;
+
+    gettimeofday(&tv, NULL);
+    n = snprintf(buf, sizeof(buf),
+                 "[APP MAIN][BOOT] %ld.%03ld %s\n",
+                 (long)tv.tv_sec, (long)(tv.tv_usec / 1000), msg);
+    if (n <= 0)
+        return;
+    fd = open("/dev/console", O_WRONLY | O_NOCTTY);
+    if (fd >= 0) {
+        (void)write(fd, buf, (size_t)n);
+        close(fd);
+        return;
+    }
+    (void)write(STDERR_FILENO, buf, (size_t)n);
 }
 
 #if defined(KERNEL_AOS)
@@ -257,13 +288,16 @@ static int app_main_entry(int argc, char **argv)
     }
 
     /* dlopen + module_init only; module_start runs after framework handles are ready. */
+    boot_mark_early("loading SO modules");
     app_main_run();
 
     int headless = !app_main_get_launch_mode_ui();
     const char *gui_config = app_main_get_gui_config_path();
     log_info("start framework modules, mode=%s", headless ? "headless/ipcamera" : "ui");
+    boot_mark_early("starting framework modules");
     if (app_main_start_framework_modules(headless, gui_config) != APP_MAIN_OK)
         return APP_MAIN_ERROR_FILE_OPEN_FAILED;
+    boot_mark_early("framework modules up");
     log_info("framework modules started, elapsed=%lld", system_get_sys_run_time64() - start_time);
 
 #if defined(CONFIG_APP_PACKAGES_WEARABLE) || defined(CONFIG_APP_GUI_LUNA)
@@ -282,12 +316,42 @@ static int app_main_entry(int argc, char **argv)
 
 int main(int argc, char **argv)
 {
+#if defined(KERNEL_AOS)
+    /*
+     * U-Boot/SPL arm the SoC watchdog for the whole boot handoff and nothing
+     * in kernel/user space feeds it (the SDK's apps_main normally disarms it
+     * from user space). Our app replaces apps_main, so disarm here first or
+     * the board resets ~4s into boot.
+     */
+    {
+        int fd = -1;
+        for (int retry = 0; retry < 10; retry++) {
+            fd = open("/dev/watchdog", O_RDWR);
+            if (fd < 0) {
+                usleep(100 * 1000);
+                continue;
+            }
+            if (ioctl(fd, WATCHDOG_CLOSE, NULL) >= 0) {
+                close(fd);
+                boot_mark_early("watchdog disarmed");
+                break;
+            }
+            close(fd);
+            usleep(100 * 1000);
+        }
+    }
+#endif
+    /* First instruction after ld.so finished loading DT_NEEDED — splits
+     * "touch ready → exec" vs "main → HAL/LVGL" on the serial timeline. */
+    boot_mark_early("entered main");
     install_crash_handler();
 
     if (app_main_platform_startup() != APP_MAIN_OK) {
         log_error("Failed to initialize platform (framework, input)");
         return APP_MAIN_ERROR_INVALID_CONFIG;
     }
+    boot_mark_early("platform startup ok");
+    log_info("[CAPTRACE] crash handler installed (SIGSEGV/SIGBUS/SIGABRT/SIGILL)");
 
 #if defined(KERNEL_AOS)
     /*

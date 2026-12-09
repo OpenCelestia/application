@@ -28,9 +28,12 @@
 #endif
 
 #define GUI_READY_PATH              "/tmp/ipc_gui_ready"
+#define CAMERA_READY_PATH           "/tmp/camera_ready"
 #define POST_HOME_AUDIO_DELAY_US    (300 * 1000)
 #define GUI_READY_POLL_US           (50 * 1000)
 #define GUI_READY_TIMEOUT_LOOPS     200  /* ~10s */
+#define CAMERA_READY_POLL_US        (100 * 1000)
+#define CAMERA_READY_TIMEOUT_LOOPS  150  /* ~15s: ov8856 after Home */
 #define WIFI_BOOT_RETRY_COUNT       20
 
 static void tablet_wifi_auto_connect(void)
@@ -78,6 +81,23 @@ static void tablet_wait_gui_ready(void)
     log_warn("tablet_run: %s not seen within timeout", GUI_READY_PATH);
 }
 
+/* Home-first: camera kos load after gui_ready; wait before multimedia prepare. */
+static void tablet_wait_camera_ready(void)
+{
+    int i;
+
+    for (i = 0; i < CAMERA_READY_TIMEOUT_LOOPS; i++) {
+        if (access(CAMERA_READY_PATH, F_OK) == 0)
+            return;
+        /* Fallback: node alone (marker not yet written / old script). */
+        if (access("/dev/vicap-0-0-0", F_OK) == 0 && i >= 30)
+            return;
+        usleep(CAMERA_READY_POLL_US);
+    }
+    log_debug("tablet_run: %s not seen within timeout (prepare may retry)",
+              CAMERA_READY_PATH);
+}
+
 static void *tablet_post_home_init_thread(void *arg)
 {
     multimedia_t *multimedia;
@@ -96,6 +116,7 @@ static void *tablet_post_home_init_thread(void *arg)
     (void)app_main_load_deferred_gui_libs();
     (void)app_main_open_multimedia_handle();
     (void)app_main_open_network_handle();
+    tablet_wait_camera_ready();
     multimedia = (multimedia_t *)app_main_get_multimedia();
     if (multimedia && multimedia->camera && multimedia->camera->prepare)
         (void)multimedia->camera->prepare();

@@ -1,5 +1,3 @@
-<p align="right"><a href="README.en.md">English</a> | <b>中文</b></p>
-
 # Celestia · application
 
 Celestia 应用层，构建于 [`framework`](https://github.com/OpenCelestia/framework) 之上，运行于 Anyka SoC 平台。
@@ -29,7 +27,7 @@ Celestia 应用层，构建于 [`framework`](https://github.com/OpenCelestia/fra
 
 以 **Apache License 2.0** 授权，详见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。
 
-> `cloud/aliyun`、`cloud/volc_engine` 的闭源 `.a` / `.so` **已从本树删除**，不受 Apache-2.0 覆盖。需要云功能时向厂商取得二进制后再放到原来的 `lib/` 目录，且不要提交。云凭据只用占位符或环境变量，见 [docs/open-source.md](https://github.com/OpenCelestia/docs/blob/main/open-source.md)。
+> ⚠️ `cloud/aliyun`、`cloud/volc_engine` 下包含**商业第三方 SDK 二进制**，不受 Apache-2.0 覆盖；云服务凭据必须通过运行时配置/环境变量注入，切勿硬编码或提交。
 
 ## 贡献
 

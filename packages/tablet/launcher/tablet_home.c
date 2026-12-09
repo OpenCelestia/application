@@ -1922,9 +1922,19 @@ static void *launcher_prepare_app_thread(void *arg)
     if (seq != s_launch_seq)
         return NULL;
     app = s_launch_app;
-    (void)app_main_open_multimedia_handle();
-    (void)app_main_open_network_handle();
+    /*
+     * 先 dlopen 应用本身，再尝试拉 multimedia/network。
+     * Settings 在 flash（/usr/apps/setting），不依赖 /mnt/install；若先
+     * open_multimedia，U 盘未就绪时会失败，且不应挡住 Settings 进入
+     * （存储模式还要进 Settings 才能切 local/usb_msc）。
+     */
     so = launcher_dlopen_entry(app);
+    if (seq != s_launch_seq)
+        return NULL;
+    /* Settings 进入不强制 multimedia；相机相关页再按需 open。 */
+    if (app && app->app_id && strcmp(app->app_id, "setting") != 0)
+        (void)app_main_open_multimedia_handle();
+    (void)app_main_open_network_handle();
     if (seq != s_launch_seq)
         return NULL;
     s_launch_so = so;
@@ -2068,9 +2078,11 @@ static void event_callback_menu_app(lv_event_t *e)
         log_warn("launcher: app prepare thread create failed");
     }
 
-    (void)app_main_open_multimedia_handle();
-    (void)app_main_open_network_handle();
+    /* sync fallback：同样先 dlopen 应用，再尝试 mm/net */
     s_launch_so = launcher_dlopen_entry(app);
+    if (app && app->app_id && strcmp(app->app_id, "setting") != 0)
+        (void)app_main_open_multimedia_handle();
+    (void)app_main_open_network_handle();
     if (s_launch_timer) {
         lv_timer_delete(s_launch_timer);
         s_launch_timer = NULL;

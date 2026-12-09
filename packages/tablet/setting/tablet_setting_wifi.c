@@ -88,10 +88,13 @@ static int s_wifi_station_inited = 0;
 static int iTimeOut = 20;  /* Timeout in seconds */
 static int iTimeSec = 0;
 static lv_timer_t* work_timer = NULL;
-static lv_obj_t* win_connecting = NULL;
-static lv_obj_t* win_msg_txt = NULL, *win_msg_close_btn = NULL;
+/* Single modal notice for this screen: "connecting", result, and input hint.
+ * Only one exists at a time; every show() replaces the previous one. */
+static lv_obj_t* wifi_note_box = NULL;
 static int start_connect(wifi_info_t *pInfo, char *msg_buf, int len);
 static void connect_async_task(lv_timer_t * timer);
+static void wifi_note_dialog_close(void);
+static lv_obj_t *wifi_note_dialog_show(const char *text, int with_close);
 
 #define APP_SETTINGS_CONFIG_PATH "/etc/config/settings.json"
 
@@ -716,12 +719,9 @@ static void connect_async_task(lv_timer_t * timer)
         return;
     }
 
-    if(win_connecting)
-    {
-        //??lv_obj_delete(win_connecting);
-        lv_msgbox_close(win_connecting);
-        win_connecting = NULL;
-    }
+    /* Drop the "connecting..." dialog before showing the result, so only one
+     * modal layer exists and the result box owns its own close button. */
+    wifi_note_dialog_close();
     if(work_timer)
     {
         lv_timer_delete(work_timer);
@@ -729,40 +729,63 @@ static void connect_async_task(lv_timer_t * timer)
     }
 
     show_wifi_status();
-    show_msgbox_note(msg_buf);
+    wifi_note_dialog_show(msg_buf, 1);
 
     log_info_app ("out: ");
 }
 
-static void wifi_show_msgbox_note(const char *str)
+/* ----------------------------------------------------------------------------
+ * WiFi modal notice (dialog)
+ *
+ * Look and feel is exactly the one used by the other settings popups: a plain
+ * lv_msgbox on the top layer (auto backdrop made transparent, title "note",
+ * message text, 40% x 30%, centred). Keep it that way - do not restyle here.
+ *
+ * The only thing changed from the original code is its lifetime handling:
+ *  - a single box is tracked, and show() closes the previous one first, so
+ *    popups can never stack on top of each other;
+ *  - the close (X) button carries its own handler instead of LVGL's built-in
+ *    one (which deletes the auto-created backdrop through a parent lookup),
+ *    so dismissal is deterministic even after the connecting box was replaced.
+ * ------------------------------------------------------------------------- */
+
+static void wifi_note_dialog_close(void)
 {
-    /* Create message box */
-    lv_obj_t * mbox = lv_msgbox_create(NULL);
-    lv_obj_set_size(mbox, LV_PCT(40), LV_PCT(30));
+    lv_obj_t *box = wifi_note_box;
 
-    lv_obj_t * background = lv_obj_get_parent(mbox);
-    lv_obj_set_style_bg_opa(background, LV_OPA_0, 0);
-
-    lv_obj_center(mbox);
-
-    lv_font_t *font = tablet_font_get_freetype_font(20);
-
-    lv_obj_t * title = lv_msgbox_add_title(mbox, lan("note"));
-    lv_obj_set_style_text_font(title, font, 0);
-
-    lv_obj_t *txt = lv_msgbox_add_text(mbox, str);
-    win_msg_txt = txt;
-    lv_obj_set_style_text_font(txt, font, 0);
-
-    lv_obj_t * btn = lv_msgbox_add_close_button(mbox);
-    win_msg_close_btn = btn;
-    lv_obj_set_size(btn, LV_PCT(20), LV_PCT(100));
-    lv_obj_add_flag(btn, LV_OBJ_FLAG_HIDDEN);
+    wifi_note_box = NULL;
+    if (box)
+        lv_msgbox_close(box);
 }
 
-static lv_obj_t * show_msgbox_note_no_btn(const char *str)
+static void wifi_note_close_cb(lv_event_t *e)
 {
-    lv_obj_t * mbox = lv_msgbox_create(NULL);
+    (void)e;
+    log_info_app("wifi note: closed by close button");
+    wifi_note_dialog_close();
+}
+
+/**
+ * Show a modal note.
+ *
+ * @param text       message, NULL-safe
+ * @param with_close 1: header shows a close (X) button; 0: no X (connecting state)
+ * @return the msgbox, or NULL on allocation failure
+ */
+static lv_obj_t *wifi_note_dialog_show(const char *text, int with_close)
+{
+    lv_obj_t *mbox, *title, *txt, *btn;
+    lv_font_t *font = tablet_font_get_freetype_font(20);
+
+    /* Never stack dialogs: the previous one (connecting or a stale result)
+     * must go away first. */
+    wifi_note_dialog_close();
+
+    mbox = lv_msgbox_create(NULL);
+    if (!mbox)
+        return NULL;
+    wifi_note_box = mbox;
+
     lv_obj_set_size(mbox, LV_PCT(40), LV_PCT(30));
 
     lv_obj_t * background = lv_obj_get_parent(mbox);
@@ -770,14 +793,57 @@ static lv_obj_t * show_msgbox_note_no_btn(const char *str)
 
     lv_obj_center(mbox);
 
-    lv_font_t *font = tablet_font_get_freetype_font(20);
+    title = lv_msgbox_add_title(mbox, lan("note"));
+    if (title && font)
+        lv_obj_set_style_text_font(title, font, 0);
 
-    lv_obj_t * title = lv_msgbox_add_title(mbox, lan("note"));
-    lv_obj_set_style_text_font(title, font, 0);
+    txt = lv_msgbox_add_text(mbox, text ? text : "");
+    if (txt && font)
+        lv_obj_set_style_text_font(txt, font, 0);
 
-    lv_obj_t *txt = lv_msgbox_add_text(mbox, str);
-    lv_obj_set_style_text_font(txt, font, 0);
+    if (with_close) {
+        btn = lv_msgbox_add_header_button(mbox, LV_SYMBOL_CLOSE);
+        if (btn)
+            lv_obj_add_event_cb(btn, wifi_note_close_cb, LV_EVENT_CLICKED, NULL);
+    }
+
     return mbox;
+}
+
+/* What is missing in the SSID / password pair when Connect is pressed. */
+typedef enum {
+    WIFI_INPUT_OK = 0,
+    WIFI_INPUT_NO_SSID,     /* SSID empty, password filled */
+    WIFI_INPUT_NO_PWD,      /* SSID filled, password empty */
+    WIFI_INPUT_NO_BOTH,     /* both empty */
+} wifi_input_state_e;
+
+static wifi_input_state_e wifi_input_check(int ssid_len, int pwd_len)
+{
+    if (ssid_len <= 0 && pwd_len <= 0)
+        return WIFI_INPUT_NO_BOTH;
+    if (ssid_len <= 0)
+        return WIFI_INPUT_NO_SSID;
+    if (pwd_len <= 0)
+        return WIFI_INPUT_NO_PWD;
+    return WIFI_INPUT_OK;
+}
+
+/* Input hints, translated through the shared lan() table so they follow the
+ * language setting like the rest of this page. */
+static const char *wifi_input_hint(wifi_input_state_e st)
+{
+    switch (st) {
+    case WIFI_INPUT_NO_BOTH:
+        return lan("Please enter the SSID and password");
+    case WIFI_INPUT_NO_SSID:
+        return lan("Please enter the SSID");
+    case WIFI_INPUT_NO_PWD:
+        return lan("Enter password");
+    case WIFI_INPUT_OK:
+    default:
+        return "";
+    }
 }
 
 /* Connect button click callback */
@@ -787,24 +853,54 @@ static void btn_event_connect_cb(lv_event_t * e)
     lv_obj_t * btn = lv_event_get_target(e);
 
     if (code == LV_EVENT_CLICKED) {
-        strcpy(g_connect_info.ssid, lv_textarea_get_text(ssid_ta));
-        strcpy(g_connect_info.pwd, lv_textarea_get_text(pwd_ta));
+        const char *ssid_text = ssid_ta ? lv_textarea_get_text(ssid_ta) : NULL;
+        const char *pwd_text = pwd_ta ? lv_textarea_get_text(pwd_ta) : NULL;
         char msg[256] = {0};
-        int ret = start_connect(&g_connect_info,msg,sizeof(msg));
+        int ret;
+
+        memset(&g_connect_info, 0, sizeof(g_connect_info));
+        if (ssid_text)
+            strncpy(g_connect_info.ssid, ssid_text, sizeof(g_connect_info.ssid) - 1);
+        if (pwd_text)
+            strncpy(g_connect_info.pwd, pwd_text, sizeof(g_connect_info.pwd) - 1);
+        g_connect_info.ssidLen = (int)strlen(g_connect_info.ssid);
+        g_connect_info.pwdLen = (int)strlen(g_connect_info.pwd);
+
+        /* Validate both fields before touching the station:
+         *   SSID + password empty -> ask for both
+         *   SSID empty            -> ask for SSID
+         *   password empty        -> ask for password
+         * The old code only rejected a 1..7 char password, so empty values went
+         * straight to connect and produced a "connect failed" box ~20s later. */
+        {
+            wifi_input_state_e input_state = wifi_input_check(g_connect_info.ssidLen,
+                                                              g_connect_info.pwdLen);
+            if (input_state != WIFI_INPUT_OK) {
+                log_info_app("connect blocked: input_state=%d ssidLen=%d pwdLen=%d",
+                             (int)input_state, g_connect_info.ssidLen, g_connect_info.pwdLen);
+                wifi_note_dialog_show(wifi_input_hint(input_state), 1);
+                return;
+            }
+        }
+
+        ret = start_connect(&g_connect_info,msg,sizeof(msg));
         if(ret != 0)
         {
-            show_msgbox_note(msg);
+            wifi_note_dialog_show(msg[0] ? msg : lan("connect failed"), 1);
             return;
         }
 
-        /* Message box without close button */
-        sprintf(msg, "%s:%s", lan("connecting"), g_connect_info.ssid);
-        win_connecting = show_msgbox_note_no_btn(msg);
-        //wifi_show_msgbox_note(msg);
+        /* Connecting notice: no X, dismissed by the poll timer below. */
+        snprintf(msg, sizeof(msg), "%s:%s", lan("connecting"), g_connect_info.ssid);
+        wifi_note_dialog_show(msg, 0);
 
         iTimeSec = system_get_sys_run_time_s();
 
         /* Start async check timer (non-blocking) */
+        if (work_timer) {
+            lv_timer_delete(work_timer);
+            work_timer = NULL;
+        }
         work_timer = lv_timer_create(connect_async_task, 1000, btn);
     }
 }
@@ -1141,12 +1237,8 @@ lv_result_t tablet_setting_wifi_close()
         lv_timer_delete(work_timer);
         work_timer = NULL;
     }
-    if (win_connecting) {
-        lv_msgbox_close(win_connecting);
-        win_connecting = NULL;
-    }
-    win_msg_txt = NULL;
-    win_msg_close_btn = NULL;
+    /* Leaving the page: drop any dialog living on the top layer with it. */
+    wifi_note_dialog_close();
     eLinkState = LINK_STATE_RESET;
 
     if (s_wifi_scan_timer) {

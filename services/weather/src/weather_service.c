@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 
 /*********************
@@ -654,17 +655,43 @@ static int curl_fetch(const char *url, char **out_body, size_t *out_size)
     }
     oDataChunk.memory[0] = '\0';
 
-    curl_easy_setopt(pCurl, CURLOPT_TIMEOUT, 3L);
-    curl_easy_setopt(pCurl, CURLOPT_CONNECTTIMEOUT, 3L);
+    /* Home-first boot may hit DNS before lease is stable; 3s was too tight. */
+    curl_easy_setopt(pCurl, CURLOPT_TIMEOUT, 12L);
+    curl_easy_setopt(pCurl, CURLOPT_CONNECTTIMEOUT, 8L);
     curl_easy_setopt(pCurl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(pCurl, CURLOPT_WRITEFUNCTION, WriteMemoryCallback);
     curl_easy_setopt(pCurl, CURLOPT_WRITEDATA, &oDataChunk);
     curl_easy_setopt(pCurl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(pCurl, CURLOPT_URL, url);
 
-    res = curl_easy_perform(pCurl);
-    if (res == CURLE_OK) {
-        (void)curl_easy_getinfo(pCurl, CURLINFO_RESPONSE_CODE, &res_code);
+    {
+        int attempt;
+        for (attempt = 0; attempt < 3; attempt++) {
+            if (oDataChunk.memory) {
+                free(oDataChunk.memory);
+                oDataChunk.memory = (char *)malloc(1);
+                oDataChunk.size = 0;
+                if (!oDataChunk.memory) {
+                    curl_easy_cleanup(pCurl);
+                    return SYSTEM_FAILED;
+                }
+                oDataChunk.memory[0] = '\0';
+            }
+            res = curl_easy_perform(pCurl);
+            res_code = 0;
+            if (res == CURLE_OK) {
+                (void)curl_easy_getinfo(pCurl, CURLINFO_RESPONSE_CODE, &res_code);
+            }
+            if ((res == CURLE_OK) && (res_code == 200 || res_code == 201)) {
+                break;
+            }
+            log_warn("curl fetch attempt %d/3 failed url=%s res=%d(%s) http=%ld",
+                     attempt + 1, url, (int)res,
+                     curl_easy_strerror(res), res_code);
+            if (attempt + 1 < 3) {
+                usleep(500 * 1000);
+            }
+        }
     }
 
     if ((res == CURLE_OK) && (res_code == 200 || res_code == 201)) {

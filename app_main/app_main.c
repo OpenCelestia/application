@@ -49,14 +49,23 @@ static notification_t *s_app_main_notification;
 
 int app_main_platform_startup(void)
 {
-    if (framework_init(0, LOG_INFO) != 0)
+    /* Serial markers via /dev/console: framework logs only surface after
+     * framework_init+log_write_init, so a hang inside framework_init is
+     * otherwise invisible. boot_mark_early is declared in main.c. */
+    extern void boot_mark_early(const char *msg);
+    boot_mark_early("platform: framework_init begin");
+    if (framework_init(0, LOG_INFO) != 0) {
+        boot_mark_early("platform: framework_init FAILED");
         return APP_MAIN_ERROR_INVALID_CONFIG;
+    }
+    boot_mark_early("platform: framework_init ok");
     /* Persist framework logs to /var/log/DevLog_a.log (rotating to
      * DevLog_b.log) so log_info/log_warn lines are greppable from a remote
      * shell, not only on the serial console. Without this the save callback
      * is never installed and our diagnostics (e.g. the T-card format-thread
      * path) are invisible over telnet/ssh. */
     log_write_init();
+    boot_mark_early("platform: log_write_init ok");
     soc_platform_set_log_level(APP_MAIN_LOG_LEVEL_NORMAL);
     if (notification_open(&s_app_main_notification) == NOTIFICATION_OK
             && s_app_main_notification && s_app_main_notification->input) {
@@ -121,7 +130,11 @@ static int app_main_dlopen_multimedia(void)
         return 0;
     s_mm_dl = dlopen("libmultimedia.so", RTLD_NOW | RTLD_GLOBAL);
     if (!s_mm_dl) {
-        log_error("dlopen libmultimedia.so failed: %s", dlerror());
+        static int s_mm_fail_logged;
+        if (!s_mm_fail_logged) {
+            s_mm_fail_logged = 1;
+            log_error("dlopen libmultimedia.so failed: %s", dlerror());
+        }
         return -1;
     }
     s_mm_open_fn = (app_mm_open_fn)dlsym(s_mm_dl, "multimedia_open");
@@ -137,9 +150,12 @@ static int app_main_dlopen_network(void)
 {
     if (s_net_open_fn)
         return 0;
-    /* libnetwork resolves media_video_payload_is_keyframe from libmultimedia. */
-    if (app_main_dlopen_multimedia() != 0)
-        return -1;
+    /*
+     * Prefer multimedia first (richer keyframe etc.), but do not hard-fail:
+     * nova_main already exports media_video_payload_is_keyframe so Settings /
+     * WiFi can open libnetwork when /mnt/install is absent (USB MSC mode).
+     */
+    (void)app_main_dlopen_multimedia();
     s_net_dl = dlopen("libnetwork.so", RTLD_NOW | RTLD_GLOBAL);
     if (!s_net_dl) {
         log_error("dlopen libnetwork.so failed: %s", dlerror());

@@ -44,14 +44,15 @@ static int s_ft_inited;
 #if LV_USE_FREETYPE
 static const char *tablet_font_resolve_path(void)
 {
+    /* Prefer flash /usr — settings must work before U-disk is present. */
+    if (access(FONT_FILE_PATH, F_OK) == 0)
+        return FONT_FILE_PATH;
     if (access(FONT_FILE_PATH_INSTALL, F_OK) == 0)
         return FONT_FILE_PATH_INSTALL;
 #ifdef FONT_FILE_PATH_AFHT
     if (access(FONT_FILE_PATH_AFHT, F_OK) == 0)
         return FONT_FILE_PATH_AFHT;
 #endif
-    if (access(FONT_FILE_PATH, F_OK) == 0)
-        return FONT_FILE_PATH;
     return NULL;
 }
 
@@ -174,9 +175,18 @@ lv_result_t tablet_font_release(void)
     return LV_RESULT_OK;
 }
 
+static lv_font_t *tablet_font_bitmap_fallback(uint16_t weight)
+{
+    if (weight <= 22)
+        return (lv_font_t *)&lv_font_home_20;
+    return (lv_font_t *)&lv_font_home_28;
+}
+
 lv_font_t *tablet_font_get_freetype_font(uint16_t weight)
 {
 #if LV_USE_FREETYPE
+    lv_font_t *ft;
+
     /* Before Chinese.ttf is warm: Home bitmap only (no TTF I/O on critical path). */
     if (!s_full_font_ready) {
         if (weight == 20)
@@ -188,16 +198,15 @@ lv_font_t *tablet_font_get_freetype_font(uint16_t weight)
 
     if ((LV_FONT_MIN_WEIGHT > weight) || (LV_FONT_MAX_WEIGHT < weight)) {
         LV_LOG_ERROR("not support this weight of font\n");
-        return NULL;
+        return tablet_font_bitmap_fallback(weight);
     }
-    return tablet_font_create_size(weight);
+    ft = tablet_font_create_size(weight);
+    if (ft)
+        return ft;
+    /* Never return NULL to UI — empty font crashes in lv_font_get_line_height. */
+    return tablet_font_bitmap_fallback(weight);
 #else
-    if (weight == 20)
-        return (lv_font_t *)&lv_font_home_20;
-    if (weight == 28 || weight == 30)
-        return (lv_font_t *)&lv_font_home_28;
-    LV_LOG_ERROR("not support freetype font, because LV_USE_FREETYPE isn't set\n");
-    return NULL;
+    return tablet_font_bitmap_fallback(weight);
 #endif
 }
 

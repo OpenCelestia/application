@@ -220,11 +220,21 @@ static void load_so_module(const app_module_item_t *mod)
 {
     if (!mod || !mod->enable || !mod->so_path || strcmp(mod->type, APP_CONFIG_MODULE_TYPE_SO) != 0)
         return;
+#ifndef KERNEL_AOS
+    /* Optional SO modules (e.g. studio) may be absent on flash — skip quietly. */
+    if (access(mod->so_path, F_OK) != 0) {
+        log_debug("skip SO module (not present): %s", mod->so_path);
+        return;
+    }
+#else
+    /* Aos static image: so_path is a virtual name (no .so on flash); the
+       project's aos_dl.c shim decides by so_path basename. */
+#endif
     (void)dlerror();
     void *handle = dlopen(mod->so_path, RTLD_NOW | RTLD_GLOBAL);
     if (!handle) {
         const char *err = dlerror();
-        log_error("dlopen failed: %s (%s)", mod->so_path, err ? err : "unknown");
+        log_warn("dlopen failed: %s (%s)", mod->so_path, err ? err : "unknown");
         return;
     }
     typedef int (*init_fn)(const char *);

@@ -342,15 +342,63 @@ void tablet_app_registry_refresh(void)
                          tablet_apps_root_dir(), app->app_id);
             }
 
+            /* setting 是 flash 常驻应用：永远优先 /usr/apps/setting。
+             * CONFIG 分区里旧的 /mnt/install/apps/setting 会在无 U 盘时导致
+             * “app entry not found”，而存储模式又必须先进 Settings 才能切。 */
+            if (strcmp(app->app_id, "setting") == 0) {
+                char flash_setting[256];
+                char flash_setting_json[288];
+
+                snprintf(flash_setting, sizeof(flash_setting), "%s/setting",
+                         TABLET_APPS_BASE_DIR_FALLBACK);
+                snprintf(flash_setting_json, sizeof(flash_setting_json),
+                         "%s/app.json", flash_setting);
+                if (file_exists(flash_setting_json))
+                    snprintf(app->install_path, sizeof(app->install_path),
+                             "%s", flash_setting);
+            }
+
             snprintf(app_json, sizeof(app_json), "%s/app.json", app->install_path);
-            if (!file_exists(app_json) &&
-                strncmp(app->install_path, "/mnt/", 5) == 0) {
-                continue;
+            /* SD 路径失效时：优先回落到 flash /usr/apps/<id>（setting 就在这里）。 */
+            if (!file_exists(app_json)) {
+                char flash_json[288];
+                char flash_path[256];
+
+                snprintf(flash_path, sizeof(flash_path), "%s/%s",
+                         TABLET_APPS_BASE_DIR_FALLBACK, app->app_id);
+                snprintf(flash_json, sizeof(flash_json), "%s/app.json", flash_path);
+                if (file_exists(flash_json)) {
+                    snprintf(app->install_path, sizeof(app->install_path), "%s", flash_path);
+                    snprintf(app_json, sizeof(app_json), "%s", flash_json);
+                } else if (strncmp(app->install_path, "/mnt/", 5) == 0) {
+                    continue;
+                }
             }
 
             en = cJSON_GetObjectItem(item, "enabled");
             app->enabled = cJSON_IsFalse(en) ? 0 : 1;
             load_app_manifest(app);
+            /* 有 entry_so 但 so 文件不在：同样尝试 flash 回落，避免桌面点开
+             * 只剩 "app entry not found"（常见于 SD install 包不完整）。 */
+            if (app->entry_so[0] != '\0') {
+                char so_path[512];
+                const char *fn = strrchr(app->entry_so, '/');
+                fn = fn ? fn + 1 : app->entry_so;
+                if (app->entry_so[0] == '/')
+                    snprintf(so_path, sizeof(so_path), "%s", app->entry_so);
+                else
+                    snprintf(so_path, sizeof(so_path), "%s/%s", app->install_path, app->entry_so);
+                if (!file_exists(so_path)) {
+                    char flash_so[512];
+                    snprintf(flash_so, sizeof(flash_so), "%s/%s/lib/%s",
+                             TABLET_APPS_BASE_DIR_FALLBACK, app->app_id, fn);
+                    if (file_exists(flash_so)) {
+                        snprintf(app->install_path, sizeof(app->install_path), "%s/%s",
+                                 TABLET_APPS_BASE_DIR_FALLBACK, app->app_id);
+                        load_app_manifest(app);
+                    }
+                }
+            }
             s_count++;
         }
         s_loaded = 1;

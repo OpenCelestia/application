@@ -1,0 +1,12 @@
+{
+  "app_id": "music_player",
+  "name": "音乐播放器(Music Player)",
+  "action": "music_player",
+  "entry_so": "lib/libmusic_player_app.so",
+  "entry_symbol": "app_entry_start_music_player",
+  "version": "1.0.0",
+  "icon_kind": "glyph",
+  "icon_glyph": "audio",
+  "icon_color": "#FF7AB6",
+  "icon_color2": "#D6246E"
+}
