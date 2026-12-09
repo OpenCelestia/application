@@ -9,8 +9,7 @@
  * init/start + is_ready (HCI gate prepared by HAL ble_hw — the page never
  * touches the vendor transport), current_role (radio owner). Advertising is
  * deliberately NOT done in-process: a NimBLE host needs the vendor HCI
- * transport and belongs to the owning app
- * (see docs/architecture/ble_unified_nimble_bluez.md §6).
+ * transport and belongs to the owning app.
  */
 #define LOG_TAG "TABLET_SETTING_BLE"
 
