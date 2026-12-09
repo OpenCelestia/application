@@ -2,7 +2,7 @@
 /*
  * Copyright (C) 2026 Guangzhou Anyka Microelectronics Co., Ltd.
  *
- * Settings UI aligned with backup: application - 副本/packages/tablet/src/tablet_setting.c
+ * Settings UI aligned with the backup copy of packages/tablet/src/tablet_setting.c
  * Left tab bar + lazy tab content; system information is embedded in the right pane (no extra window).
  */
 #define LOG_TAG "TABLET_SETTING"

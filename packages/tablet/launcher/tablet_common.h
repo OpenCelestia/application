@@ -188,7 +188,7 @@ char *lan(char *name);
 
 /**
  * @brief App display name for the current language.
- * @details "中文(English)" keeps the side that matches the language setting.
+ * @details "Chinese(English)" keeps the side that matches the language setting.
  *          Other names go through lan().
  */
 void lan_app_name(const char *name, char *out, size_t out_len);

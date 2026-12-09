@@ -211,45 +211,45 @@ static weather_to_image_t weather_to_image_array[WEATHER_TO_IMAGE_NUM] = {
     {"Hot",         "38",   "weather/38_2x.png"},   /* hot */
 #else
 
-    {"晴",          "0",    "weather/0_2x.png"},    // 白天晴 sunny
-    {"晴",          "1",    "weather/1_2x.png"},    // 夜晚晴 clear
-    {"晴",          "2",    "weather/2_2x.png"},    // 国外城市白天晴
-    {"晴",          "3",    "weather/3_2x.png"},    // 国外城市夜晚晴
-    {"多云",        "4",    "weather/4_2x.png"},    // 多云 cloudy
-    {"多云",        "5",    "weather/5_2x.png"},    // 白天晴间多云 partly cloudy
-    {"多云",        "6",    "weather/6_2x.png"},    // 夜晚晴间多云 partly cloudy
-    {"多云",        "7",    "weather/7_2x.png"},    // 白天大部多云 mostly cloudy
-    {"多云",        "8",    "weather/8_2x.png"},    // 夜晚大部多云 mostly cloudy
-    {"阴天",        "9",    "weather/9_2x.png"},    // 阴天 overcast
-    {"阵雨",        "10",   "weather/10_2x.png"},   // 阵雨 shower
-    {"雷阵雨",      "11",   "weather/11_2x.png"},   // 雷阵雨 thundershower
-    {"雷阵雨",      "12",   "weather/12_2x.png"},   // 雷阵雨伴有冰雹 thundershower with hail
-    {"小雨",        "13",   "weather/13_2x.png"},   // 小雨 light rain
-    {"中雨",        "14",   "weather/14_2x.png"},   // 中雨 moderate rain
-    {"大雨 ",       "15",   "weather/15_2x.png"},   // 大雨 heavy rain
-    {"暴雨",        "16",   "weather/16_2x.png"},   // 暴雨 storm
-    {"大暴雨",      "17",   "weather/17_2x.png"},   // 大暴雨 heavy storm
-    {"特大暴雨",    "18",   "weather/18_2x.png"},   // 特大暴雨 severe storm
-    {"冻雨",        "19",   "weather/19_2x.png"},   // 冻雨 ice rain
-    {"雨夹雪",      "20",   "weather/20_2x.png"},   // 雨夹雪 sleet
-    {"阵雪",        "21",   "weather/21_2x.png"},   // 阵雪 snow flurry
-    {"小雪",        "22",   "weather/22_2x.png"},   // 小雪 light snow
-    {"中雪",        "23",   "weather/23_2x.png"},   // 中雪 moderate snow
-    {"大雪",        "24",   "weather/24_2x.png"},   // 大雪 heavy snow
-    {"暴雪",        "25",   "weather/25_2x.png"},   // 暴雪 snowstorm
-    {"浮尘",        "26",   "weather/26_2x.png"},   // 浮尘 dust
-    {"杨沙 ",       "27",   "weather/27_2x.png"},   // 杨沙 Sand
-    {"沙尘暴",      "28",   "weather/28_2x.png"},   // 沙尘暴 Duststorm
-    {"强沙尘暴",    "29",   "weather/29_2x.png"},   // 强沙尘暴 sandstorm
-    {"雾",          "30",   "weather/30_2x.png"},   // 雾 Foggy
-    {"霾",          "31",   "weather/31_2x.png"},   // 霾 Haze
-    {"微风",        "32",   "weather/32_2x.png"},   // 风 Windy
-    {"大风",        "33",   "weather/33_2x.png"},   // 大风 Blustery
-    {"飓风",        "34",   "weather/34_2x.png"},   // 飓风 Hurricane
-    {"热带风暴",    "35",   "weather/35_2x.png"},   // 热带风暴 Tropical Storm
-    {"龙卷风",      "36",   "weather/36_2x.png"},   // 龙卷风 Tornado
-    {"寒冷",        "37",   "weather/37_2x.png"},   // 冷 Cold
-    {"热",          "38",   "weather/38_2x.png"},   // 热 Hot
+    {"晴",          "0",    "weather/0_2x.png"},    // sunny
+    {"晴",          "1",    "weather/1_2x.png"},    // clear
+    {"晴",          "2",    "weather/2_2x.png"},    // overseas daytime clear
+    {"晴",          "3",    "weather/3_2x.png"},    // overseas nighttime clear
+    {"多云",        "4",    "weather/4_2x.png"},    // cloudy
+    {"多云",        "5",    "weather/5_2x.png"},    // partly cloudy
+    {"多云",        "6",    "weather/6_2x.png"},    // partly cloudy
+    {"多云",        "7",    "weather/7_2x.png"},    // mostly cloudy
+    {"多云",        "8",    "weather/8_2x.png"},    // mostly cloudy
+    {"阴天",        "9",    "weather/9_2x.png"},    // overcast
+    {"阵雨",        "10",   "weather/10_2x.png"},   // shower
+    {"雷阵雨",      "11",   "weather/11_2x.png"},   // thundershower
+    {"雷阵雨",      "12",   "weather/12_2x.png"},   // thundershower with hail
+    {"小雨",        "13",   "weather/13_2x.png"},   // light rain
+    {"中雨",        "14",   "weather/14_2x.png"},   // moderate rain
+    {"大雨 ",       "15",   "weather/15_2x.png"},   // heavy rain
+    {"暴雨",        "16",   "weather/16_2x.png"},   // storm
+    {"大暴雨",      "17",   "weather/17_2x.png"},   // heavy storm
+    {"特大暴雨",    "18",   "weather/18_2x.png"},   // severe storm
+    {"冻雨",        "19",   "weather/19_2x.png"},   // ice rain
+    {"雨夹雪",      "20",   "weather/20_2x.png"},   // sleet
+    {"阵雪",        "21",   "weather/21_2x.png"},   // snow flurry
+    {"小雪",        "22",   "weather/22_2x.png"},   // light snow
+    {"中雪",        "23",   "weather/23_2x.png"},   // moderate snow
+    {"大雪",        "24",   "weather/24_2x.png"},   // heavy snow
+    {"暴雪",        "25",   "weather/25_2x.png"},   // snowstorm
+    {"浮尘",        "26",   "weather/26_2x.png"},   // dust
+    {"杨沙 ",       "27",   "weather/27_2x.png"},   // Sand
+    {"沙尘暴",      "28",   "weather/28_2x.png"},   // Duststorm
+    {"强沙尘暴",    "29",   "weather/29_2x.png"},   // sandstorm
+    {"雾",          "30",   "weather/30_2x.png"},   // Foggy
+    {"霾",          "31",   "weather/31_2x.png"},   // Haze
+    {"微风",        "32",   "weather/32_2x.png"},   // Windy
+    {"大风",        "33",   "weather/33_2x.png"},   // Blustery
+    {"飓风",        "34",   "weather/34_2x.png"},   // Hurricane
+    {"热带风暴",    "35",   "weather/35_2x.png"},   // Tropical Storm
+    {"龙卷风",      "36",   "weather/36_2x.png"},   // Tornado
+    {"寒冷",        "37",   "weather/37_2x.png"},   // Cold
+    {"热",          "38",   "weather/38_2x.png"},   // Hot
 #endif
 };
 
@@ -370,7 +370,7 @@ static const char *weather_city_to_location(const char *city_zh, const char *fal
         }
     }
 
-    /* Try strip trailing "市" (UTF-8 E5 B8 82) when present */
+    /* Try strip a trailing U+5E02 city suffix when present */
     len = strlen(city_zh);
     if (len >= 3 && len < sizeof(trimmed) &&
         (unsigned char)city_zh[len - 3] == 0xE5 &&
@@ -584,7 +584,7 @@ exit:
 }
 
 /**
- * @brief   curl得到请求结果后的回调函数
+ * @brief   Callback that receives the curl response
  * @param   ptr
  * @param   size
  * @param   nmemb
@@ -712,7 +712,7 @@ static int curl_fetch(const char *url, char **out_body, size_t *out_size)
 }
 
 /**
- * @brief   调用curl从网络获取信息并写入本地文件
+ * @brief   Fetch with curl and write the result to a local file
  * @param   url
  * @param   savefilename
  * @return  SYSTEM_SUCCESS / SYSTEM_FAILED
@@ -742,7 +742,7 @@ static int curl_get(const char *url, const char *savefilename)
 }
 
 /**
- * @brief   将g_weather_data转换为g_weather_display供GUI使用
+ * @brief   Convert g_weather_data into g_weather_display for the GUI
  * @return  SYSTEM_SUCCESS if code mapped; SYSTEM_FAILED otherwise (UI unchanged)
  */
 static int weather_data_to_ui(void)
@@ -821,27 +821,27 @@ static int http_cmd(int argc, char *argv[])
     }
 
     //curl_easy_setopt(pCurl, CURLOPT_DNS_SERVERS, "114.114.114.114,8.8.8.8");
-    curl_easy_setopt(pCurl, CURLOPT_TIMEOUT, 3L);                        //请求超时时长
-    curl_easy_setopt(pCurl, CURLOPT_CONNECTTIMEOUT, 10L);                //连接超时时长
-    curl_easy_setopt(pCurl, CURLOPT_FOLLOWLOCATION, 1L);                 //允许重定向
-    curl_easy_setopt(pCurl, CURLOPT_WRITEFUNCTION, http_callback); //得到请求结果后的回调函数
+    curl_easy_setopt(pCurl, CURLOPT_TIMEOUT, 3L);                        // request timeout
+    curl_easy_setopt(pCurl, CURLOPT_CONNECTTIMEOUT, 10L);                // connect timeout
+    curl_easy_setopt(pCurl, CURLOPT_FOLLOWLOCATION, 1L);                 // follow redirects
+    curl_easy_setopt(pCurl, CURLOPT_WRITEFUNCTION, http_callback); // response callback
 
-    curl_memory_t oDataChunk; //请求结果的保存格式
+    curl_memory_t oDataChunk; // buffer for the response
     oDataChunk.memory = (char *)malloc(1);
     oDataChunk.size = 0;
     curl_easy_setopt(pCurl, CURLOPT_WRITEDATA, &oDataChunk);
 
-    curl_easy_setopt(pCurl, CURLOPT_NOSIGNAL, 1L); //关闭中断信号响应
-    curl_easy_setopt(pCurl, CURLOPT_URL, url);     //需要获取的URL地址
+    curl_easy_setopt(pCurl, CURLOPT_NOSIGNAL, 1L); // do not use signals
+    curl_easy_setopt(pCurl, CURLOPT_URL, url);     // request URL
 
-    res = curl_easy_perform(pCurl); //执行请求
+    res = curl_easy_perform(pCurl); // perform the request
 
     long res_code = 0;
     res = curl_easy_getinfo(pCurl, CURLINFO_RESPONSE_CODE, &res_code);
 
     printf("[%s][%d] CURL: res: %d, code: %ld\n", __FUNCTION__, __LINE__, res, res_code);
 
-    //正确响应后，请请求转写成本地文件的文件
+    // After a successful response, write the body to the local file
     if((res == CURLE_OK) && (res_code == 200 || res_code == 201))
     {
         printf("get infor success from curl\n");

@@ -302,7 +302,7 @@ typedef struct
     int tid;
     int pid;
     char state;
-    char name[32]; /* "进程/线程" when this task is not the main thread */
+    char name[32]; /* "process/thread" when this task is not the main thread */
     long jiffies;
     long rss_kb;
 } sa_proc_t;

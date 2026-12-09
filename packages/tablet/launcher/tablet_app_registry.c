@@ -133,7 +133,7 @@ static void load_app_manifest(tablet_app_desc_t *app)
     if (exec[0] != '\0')
         snprintf(app->exec, sizeof(app->exec), "%s", exec);
 
-    /* 进程型应用（exec）不走 dlopen 入口，缺 entry 字段属正常 */
+    /* Exec apps do not use a dlopen entry, so a missing entry field is expected. */
     if (app->exec[0] == '\0' &&
         (app->entry_so[0] == '\0' || app->entry_symbol[0] == '\0'))
         log_warn("app.json missing entry_so or entry_symbol: app_id=%s install=%s",
@@ -342,9 +342,10 @@ void tablet_app_registry_refresh(void)
                          tablet_apps_root_dir(), app->app_id);
             }
 
-            /* setting 是 flash 常驻应用：永远优先 /usr/apps/setting。
-             * CONFIG 分区里旧的 /mnt/install/apps/setting 会在无 U 盘时导致
-             * “app entry not found”，而存储模式又必须先进 Settings 才能切。 */
+            /* setting lives on flash: always prefer /usr/apps/setting.
+             * An old /mnt/install/apps/setting in CONFIG makes launch fail
+             * with "app entry not found" when no USB disk is present, and
+             * storage mode has to open Settings before it can switch. */
             if (strcmp(app->app_id, "setting") == 0) {
                 char flash_setting[256];
                 char flash_setting_json[288];
@@ -359,7 +360,7 @@ void tablet_app_registry_refresh(void)
             }
 
             snprintf(app_json, sizeof(app_json), "%s/app.json", app->install_path);
-            /* SD 路径失效时：优先回落到 flash /usr/apps/<id>（setting 就在这里）。 */
+            /* If the SD path is missing, fall back to flash /usr/apps/<id>. setting lives there. */
             if (!file_exists(app_json)) {
                 char flash_json[288];
                 char flash_path[256];
@@ -378,8 +379,9 @@ void tablet_app_registry_refresh(void)
             en = cJSON_GetObjectItem(item, "enabled");
             app->enabled = cJSON_IsFalse(en) ? 0 : 1;
             load_app_manifest(app);
-            /* 有 entry_so 但 so 文件不在：同样尝试 flash 回落，避免桌面点开
-             * 只剩 "app entry not found"（常见于 SD install 包不完整）。 */
+            /* entry_so is set but the file is missing: fall back to flash
+             * so the desktop does not open to "app entry not found" when the
+             * SD install package is incomplete. */
             if (app->entry_so[0] != '\0') {
                 char so_path[512];
                 const char *fn = strrchr(app->entry_so, '/');

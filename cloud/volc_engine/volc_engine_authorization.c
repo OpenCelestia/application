@@ -32,7 +32,7 @@ void hmac_sha256(const unsigned char *key, int key_len,
     (void)mbedtls_md_hmac(info, key, (size_t)key_len,
                           (const unsigned char *)content, strlen(content), output);
 }
-// 将二进制数据转换为十六进制字符串
+// Convert binary data to a hex string
 void bin2hex(const unsigned char *bin, size_t len, char *hex) {
     for (size_t i = 0; i < len; i++) {
         sprintf(hex + (i * 2), "%02x", bin[i]);
@@ -86,7 +86,7 @@ int request_rtc_api_start(const char *http_host, const char *http_method,
     CURLcode res;
 //    char *response = NULL;
     
-    // 步骤1：创建规范请求
+    // Step 1: build the canonical request
 
 
 //    CanonicalRequest = 
@@ -149,7 +149,7 @@ int request_rtc_api_start(const char *http_host, const char *http_method,
 //            CredentialScope + '\n' +
 //            HexEncode(Hash(CanonicalRequest))
 
-    // 步骤2：创建待签字符串
+    // Step 2: build the string to sign
     char string_to_sign[MAX_BUFFER_SIZE] = {0};
     char credential_scope[50] = {0};
     
@@ -175,12 +175,12 @@ int request_rtc_api_start(const char *http_host, const char *http_method,
 //   kService = HMAC(kRegion, Service)
 //    kSigning = HMAC(kService, "request")
 
-    // 步骤3：构建签名
+    // Step 3: build the signature
     unsigned char signature[32] = {0};
     char date_short[9] = {0};
     strncpy(date_short,credential_scope,8);
     
-    // 派生签名密钥
+    // Derive the signing key
     unsigned char k_date[32] = {0};
     unsigned char k_region[32] = {0};
     unsigned char k_server[32] = {0};
@@ -204,17 +204,17 @@ int request_rtc_api_start(const char *http_host, const char *http_method,
     hmac_sha256(k_server, 32, "request", k_signing);
     //bin2hex(k_signing, SHA256_DIGEST_LENGTH, k_signing_hex);
 
-    // 计算签名
+    // Compute the signature
     hmac_sha256(k_signing, 32, string_to_sign, signature);
     char signature_hex[65] = {0};
     bin2hex(signature, 32, signature_hex);
 
-    // 步骤4：生成Authorization头
+    // Step 4: build the Authorization header
     char authorization[512] = {0};
     snprintf(authorization, sizeof(authorization),
              "HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s",
              AK, credential_scope, signed_headers, signature_hex);
-    // 步骤5：发起HTTP请求
+    // Step 5: send the HTTP request
     curl = curl_easy_init();
     if(curl) {
         char url[1024];
@@ -249,7 +249,7 @@ int request_rtc_api_start(const char *http_host, const char *http_method,
         curl_easy_setopt(curl, CURLOPT_VERBOSE, 0L);
     	curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
 
-        // 启用 HTTPS 证书验证（推荐）
+        // Verify the HTTPS certificate
         curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
         curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
 
@@ -270,7 +270,7 @@ int request_rtc_api_start(const char *http_host, const char *http_method,
         curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, strlen(body_content));
 
     	curl_easy_setopt(curl, CURLOPT_TIMEOUT, 5L);/* request timeout */
-    	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L); //连接超时时长
+    	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L); // connect timeout
 
 
         res = curl_easy_perform(curl);
@@ -317,7 +317,7 @@ int request_rtc_api_stop(const char *host, const char *http_method,
 		curl_easy_setopt(curl, CURLOPT_VERBOSE, 0L);
 		curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
 
-		// 启用 HTTPS 证书验证（推荐）
+		// Verify the HTTPS certificate
 		curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
 		curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
 
@@ -338,7 +338,7 @@ int request_rtc_api_stop(const char *host, const char *http_method,
 		curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, strlen(body_content));
 
 		curl_easy_setopt(curl, CURLOPT_TIMEOUT, 5L);/* request timeout */
-		curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L); //连接超时时长
+		curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L); // connect timeout
 
 		res = curl_easy_perform(curl);
 		if(res != CURLE_OK) {
@@ -366,7 +366,7 @@ int request_rtc_api_bak(const char *http_host, const char *http_method,
     CURLcode res;
     char *response = NULL;
     
-    // 步骤1：创建规范请求
+    // Step 1: build the canonical request
 
 
 //    CanonicalRequest = 
@@ -412,7 +412,7 @@ int request_rtc_api_bak(const char *http_host, const char *http_method,
     bin2hex(canonical_request_hash, SHA256_DIGEST_LENGTH, hashed_canonical_request);
 
 
-    // 步骤2：创建待签字符串
+    // Step 2: build the string to sign
     char credential_scope[50];
     strftime(credential_scope, sizeof(credential_scope), "%Y%m%d", gmt);
     strcat(credential_scope, "/cn-north-1/rtc/request");
@@ -422,13 +422,13 @@ int request_rtc_api_bak(const char *http_host, const char *http_method,
              "HMAC-SHA256\n%s\n%s\n%s",
              x_date, credential_scope, hashed_canonical_request);
     
-    // 步骤3：构建签名
+    // Step 3: build the signature
     unsigned char signature[32];
     unsigned char signing_key[32];
     const char *date_short = credential_scope;
-    credential_scope[8] = '\0'; // 截取日期部分
+    credential_scope[8] = '\0'; // keep the date portion
     
-    // 派生签名密钥
+    // Derive the signing key
     unsigned char k_date[32];
     unsigned char k_region[32];
     unsigned char k_server[32];
@@ -444,18 +444,18 @@ int request_rtc_api_bak(const char *http_host, const char *http_method,
 
 
 
-    // 计算签名
+    // Compute the signature
     hmac_sha256(signing_key, 32, string_to_sign, signature);
     char signature_hex[65];
     bin2hex(signature, 32, signature_hex);
     
-    // 步骤4：生成Authorization头
+    // Step 4: build the Authorization header
     char authorization[512];
     snprintf(authorization, sizeof(authorization),
              "HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s",
              AK, credential_scope, signed_headers, signature_hex);
     printf("fun=%s line=%d debug here.\n",__FUNCTION__,__LINE__);
-    // 步骤5：发起HTTP请求
+    // Step 5: send the HTTP request
     curl = curl_easy_init();
     if(curl) {
         char url[1024];
@@ -517,7 +517,7 @@ int volc_authorization_test(const command_pkt *pParams, char *pcAck);
 
 int volc_authorization_test(const command_pkt *pParams, char *pcAck)
 {
-    // 派生签名密钥
+    // Derive the signing key
 //       unsigned char k_date[32] = {0};
 //      unsigned char k_region[32] = {0};
 //       unsigned char k_server[32] = {0};
@@ -587,7 +587,7 @@ int volc_authorization_test(const command_pkt *pParams, char *pcAck)
        //            CredentialScope + '\n' +
        //            HexEncode(Hash(CanonicalRequest))
        
-           // 步骤2：创建待签字符串
+           // Step 2: build the string to sign
            char string_to_sign[MAX_BUFFER_SIZE] = {0};
            char credential_scope[50] = {0};
            
@@ -613,12 +613,12 @@ int volc_authorization_test(const command_pkt *pParams, char *pcAck)
        //   kService = HMAC(kRegion, Service)
        //    kSigning = HMAC(kService, "request")
        
-           // 步骤3：构建签名
+           // Step 3: build the signature
            unsigned char signature[32] = {0};
            char date_short[9] = {0};
            strncpy(date_short,credential_scope,8);
            
-           // 派生签名密钥
+           // Derive the signing key
            unsigned char k_date[32] = {0};
            unsigned char k_region[32] = {0};
            unsigned char k_server[32] = {0};
@@ -645,13 +645,13 @@ int volc_authorization_test(const command_pkt *pParams, char *pcAck)
            bin2hex(k_signing, SHA256_DIGEST_LENGTH, k_signing_hex);
            printf("fun=%s line=%d k_signing_hex=%s\n",__FUNCTION__,__LINE__,k_signing_hex);
        
-           // 计算签名
+           // Compute the signature
            hmac_sha256(k_signing, 32, string_to_sign, signature);
            char signature_hex[65] = {0};
            bin2hex(signature, 32, signature_hex);
        
            printf("fun=%s line=%d signature_hex=%s\n",__FUNCTION__,__LINE__,signature_hex);
-           // 步骤4：生成Authorization头
+           // Step 4: build the Authorization header
            char authorization[512] = {0};
            snprintf(authorization, sizeof(authorization),
                     "HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s",
@@ -672,7 +672,7 @@ int volc_authorization_test(const command_pkt *pParams, char *pcAck)
        //hmac_sha256(k_server, 32, "request", k_signing);
       // bin2hex(k_signing, SHA256_DIGEST_LENGTH, k_signing_hex);
         
-       // 计算签名
+       // Compute the signature
 //       hmac_sha256(k_signing_hex, strlen(k_signing_hex), string_to_sign, signature);
 //       char signature_hex[65] = {0};
 //       bin2hex(signature, 32, signature_hex);

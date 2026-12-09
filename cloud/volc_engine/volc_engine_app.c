@@ -51,17 +51,19 @@ extern int audio_service_discard_stream_backlog(int stream);
 #define MAX_PATH_LEN        1024
 #define MAX_COMMON_LEN      64
 
-/* 下行与旧版一致：A-law/μ-law 解码成 PCM 后直接 talk_send_data。
- * 不再做软增益，也不调用 out_set_volume(100)（100% 会写成 +20 dB，盖掉
- * audio_config.ini [def_far] 的 vol_dB，喇叭削波后 AEC 消不干净）。 */
+/* Downlink matches the previous build: decode A-law/u-law to PCM and pass
+ * it straight to talk_send_data. Do not apply a software gain and do not call
+ * out_set_volume(100): 100 percent is stored as +20 dB, which overrides
+ * vol_dB in audio_config.ini [def_far], clips the speaker, and leaves AEC
+ * unable to cancel the echo. */
 
-/* 只打开喇叭，不把麦克风切进对讲/AEC。上行仍是采集编码回调里的原始码流。 */
+/* Open the speaker only. Do not switch the microphone into talk/AEC. Uplink stays the raw encoded capture callback. */
 extern int audio_service_playback_start(int dev);
 
 char*  volc_url = "https://rtc.volcengineapi.com?Action=StartVoiceChat&Version=2024-12-01";
 
 
-// A律解码表 (ITU-T G.711标准)
+// A-law decode table (ITU-T G.711)
 static const int16_t alaw_table[256] = {
     -5504, -5248, -6016, -5760, -4480, -4224, -4992, -4736,
     -7552, -7296, -8064, -7808, -6528, -6272, -7040, -6784,
@@ -138,7 +140,7 @@ typedef struct {
     byte_rtc_engine_t engine;
     bool fini_notifyed;
 
-    //http 返回数据
+    // HTTP response body
     char *data;
     int size;
 } byte_rtc_data;
@@ -146,33 +148,33 @@ typedef struct {
 typedef struct
 {
 	char task_id[MAX_COMMON_LEN];
-// 鉴权 AK/SK。前往 https://console.volcengine.com/iam/keymanage 获取
+// IAM AK/SK. Create them in the VolcEngine IAM console. Do not commit values.
 	char sk[MAX_COMMON_LEN];
 	char ak[MAX_COMMON_LEN];
 
-// 实时音视App ID。前往 https://console.volcengine.com/rtc/listRTC 获取或创
+// RTC app id. Create it in the VolcEngine RTC console. Do not commit a value.
 	char rtc_app_id[MAX_COMMON_LEN];
 
-// 实时音视APP KEY。前往 https://console.volcengine.com/rtc/listRTC 获取
+// RTC app key. Read it from the VolcEngine RTC console. Do not commit a value.
 	char rtc_app_key[MAX_COMMON_LEN];
 
-// 大模型推理接入点 EndPointId 前往 https://console.volcengine.com/ark/region:ark+cn-beijing/endpoint?config=%7B%7D 创建
+// Ark endpoint id. Create it in the VolcEngine Ark console. Do not commit a value.
 	char default_end_point_id[MAX_COMMON_LEN];
 
-// 音频生成-语音合成 Voice_type，前往 https://console.volcengine.com/speech/service/8 获取
+// TTS voice type. Read it from the VolcEngine speech console. Do not commit a value.
 	char default_voice_type[MAX_COMMON_LEN];
 
-// 语音识别-流式语音识别 APPID 前往 https://console.volcengine.com/speech/service/16 获取
+// Streaming ASR app id. Read it from the VolcEngine speech console. Do not commit a value.
 	char asr_app_id[MAX_COMMON_LEN];
 
-// 语音识别-流式语音识别 ACCESS TOKEN 前往 https://console.volcengine.com/speech/service/16 获取
+// Streaming ASR access token. Read it from the VolcEngine speech console. Do not commit a value.
 	char asr_access_token[MAX_COMMON_LEN];
 
-// 音频生成-语音合成 APPID，前往 https://console.volcengine.com/speech/service/8 获取
-	char tts_app_id[MAX_COMMON_LEN];// = "6908411102";
+// TTS app id. Read it from the VolcEngine speech console. Do not commit a value.
+	char tts_app_id[MAX_COMMON_LEN];
 
-// 音频生成-语音合成 ACCESS TOKEN，前往 https://console.volcengine.com/speech/service/8 获取
-	char tts_access_token[MAX_COMMON_LEN];// = "qT3EUK067WsmahmpCCBeQ-Hlfdi5GZaZ";
+// TTS access token. Read it from the VolcEngine speech console. Do not commit a value.
+	char tts_access_token[MAX_COMMON_LEN];
 
 // volc engine account id
 	char account_id[MAX_COMMON_LEN];
@@ -180,9 +182,9 @@ typedef struct
 	/* AgentConfig.DuplexMode: "full" | "half" */
 	char duplex_mode[16];
 	int enable_vad_interrupt;
-	/* ASR VAD 静默判停(ms)，用户停说后触发整句识别送 LLM */
+	/* ASR VAD silence (ms). After the user stops, send the whole utterance to the LLM. */
 	int asr_silence_time_ms;
-	/* LLM VisionConfig.Enable：0 关闭截图多模态（排障用） */
+	/* LLM VisionConfig.Enable: 0 disables snapshot vision (debug). */
 	int vision_enable;
 
 }byte_rtc_config;
@@ -194,9 +196,9 @@ byte_rtc_data g_byte_rtc_data = {0};
 /* Same lifecycle as celestia_old: full init once; re-entry only restarts media send. */
 static int g_volc_engine_inited = 0;
 static int g_volc_engine_play = 1;
-/* 按键说话（PTT）：0=上行静音帧（默认），1=正常采样。见 volc_engine_app.h。 */
+/* Push-to-talk: 0 sends uplink silence (default), 1 sends live audio. See volc_engine_app.h. */
 static volatile int s_volc_voice_enable = 0;
-/* 上行画面门控：流注册保持，仅 send_video 回调内丢弃。默认关（UI 默认文本模式）。 */
+/* Uplink video gate: keep the stream registered and drop frames inside the send_video callback. Off by default (UI starts in text mode). */
 static volatile int s_volc_video_enable = 0;
 /* Half-duplex gate: suppress uplink only while bot TTS has real speech (not comfort-noise RTP). */
 static volatile int s_volc_bot_audio_active = 0;
@@ -204,7 +206,7 @@ static volatile uint64_t s_volc_bot_audio_last_ms = 0;
 #define VOLC_BOT_UPLINK_HOLD_MS       350
 #define VOLC_BOT_SPEECH_PEAK_THRESH   800
 #define VOLC_BOT_SILENCE_PEAK_THRESH  64
-/* Soft syllables (e.g. 小凯 / 到了) often sit ~400-900 after NR; used for diag only.
+/* Soft syllables often sit around 400-900 after noise reduction; diagnostic only.
  * Exp6: match 05_orig_volc — do NOT gate uplink with near_sil (orig just sent). */
 #define VOLC_VOICE_PCM_PEAK_THRESH    600
 
@@ -229,7 +231,7 @@ static int volc_uplink_bot_gate_blocks(void)
     return 1;
 }
 
-/* deinit 首行置 0，init 成功末行置 1：避免退出后 RTC 仍回调导致打 log / 塞满通知队列 */
+/* First line of deinit sets 0, last line of a successful init sets 1, so RTC callbacks after exit do not log or fill the notify queue. */
 static volatile int s_volc_rtc_callbacks_ok = 0;
 static volatile int s_volc_deinit_in_progress = 0;
 
@@ -248,7 +250,7 @@ void *byte_rtc_send_text(void *param);
  * firewall, or 2s too short on first connect). Volc traffic goes to rtc.volcengineapi.com, not 8.8.8.8.
  */
 
-// PCMA转PCM函数
+// Convert PCMA to PCM
 void pcma_to_pcm(const uint8_t* input, int16_t* output, size_t length) {
     for (size_t i = 0; i < length; i++) {
         output[i] = alaw_table[input[i]];
@@ -277,7 +279,7 @@ static volatile uint64_t s_volc_far_speech_last_ms;
 /*
  * Downlink pending ring: keep ~1.2 s of 8 kHz PCM while AO is still opening.
  * Welcome TTS often arrives in the join→AO-ready window; without this the head
- * ("你好呀…") is dropped and only the tail ("小凯") may play.
+ * ("hello...") is dropped and only the tail may play.
  */
 #define VOLC_DL_PEND_CAP     9600
 #define VOLC_DL_FLUSH_CHUNK  320
@@ -554,7 +556,7 @@ static void volc_fill_pcma_silence(uint8_t *dst, size_t n)
     memset(dst, 0xD5, n);
 }
 
-/* ITU G.711 μ-law 编码（与 pcmu_to_pcm_one 配对） */
+/* ITU G.711 u-law encode, paired with pcmu_to_pcm_one. */
 static uint8_t pcm16_to_pcmu(int16_t pcm_val)
 {
     int32_t sample = (int32_t)pcm_val;
@@ -741,7 +743,7 @@ int volc_engine_set_video_enable(int enable)
 {
 	int old = s_volc_video_enable;
 	/* Cloud VisionConfig.Enable=1 needs H.264 uplink even in UI text mode;
-	 * otherwise bot says "没收到画面" and may restart the agent. */
+	 * otherwise the bot reports that it received no picture and may restart the agent. */
 	int want = (enable || g_byte_rtc_config.vision_enable) ? 1 : 0;
 
 	s_volc_video_enable = want;
@@ -852,7 +854,7 @@ static int byte_rtc_config_to_json(byte_rtc_config *config,byte_rtc_data *data, 
 
 	/* 6. Create LLMConfig */
 	cJSON *llm_obj = cJSON_CreateObject();
-	/* 本端点 ep 使用 ArkV3；勿改为 seed（曾误判，实测 ArkV3 可正常对话） */
+	/* This endpoint uses ArkV3. Do not switch it to seed; ArkV3 is the mode that actually converses. */
 	cJSON_AddStringToObject(llm_obj, "Mode", "ArkV3");
 	cJSON_AddStringToObject(llm_obj, "EndPointId", config->default_end_point_id);
 	cJSON_AddNumberToObject(llm_obj, "MaxTokens", 1024);
@@ -862,8 +864,7 @@ static int byte_rtc_config_to_json(byte_rtc_config *config,byte_rtc_data *data, 
 	/* SystemMessages array */
 	cJSON *sys_msgs = cJSON_CreateArray();
 //	cJSON_AddItemToArray(sys_msgs, cJSON_CreateString(
-//		"你是小宁，性格幽默又善解人意。你在表达时需简明扼要，有自己的观点
-//	));
+//		"Optional system prompt. Do not commit account-specific text."));
 	cJSON_AddItemToArray(sys_msgs, cJSON_CreateString(
 			"# 角色\n"
 			"你是一个智能硬件小助手，能为客户提供情感陪伴和助手服务\n"
@@ -917,11 +918,11 @@ static int byte_rtc_config_to_json(byte_rtc_config *config,byte_rtc_data *data, 
     cJSON_AddItemToObject(llm_obj, "VisionConfig", vision_obj);
 
     /*
-     * Vision 开关由 app_volc_config.ini 的 vision_enable 控制（1=开，0=关）。
-     * 对照测试曾临时硬编码关闭，已恢复 ini 驱动。
+     * vision_enable in app_volc_config.ini controls vision (1 on, 0 off).
+     * A comparison test hardcoded it off; it is ini-driven again.
      */
     cJSON_AddBoolToObject(vision_obj, "Enable", config->vision_enable ? 1 : 0);
-    /* 对照测试临时关闭：cJSON_AddBoolToObject(vision_obj, "Enable", 0); */
+    /* Comparison-test override, left disabled: cJSON_AddBoolToObject(vision_obj, "Enable", 0); */
 
     // VisionConfig.SnapshotConfig
     cJSON *snap_obj = cJSON_CreateObject();
@@ -1209,7 +1210,7 @@ static int send_video_data_callback(int handle, media_frame_info_t *frame, void 
         return 0;
     }
 
-    /* 上行画面开关：流注册保持，仅丢弃发送（不重开 VENC）。 */
+    /* Uplink video switch: keep the stream registered and drop sends. Do not reopen VENC. */
     if (!s_volc_video_enable) {
         return 0;
     }
@@ -1355,8 +1356,9 @@ static int volc_g711a_linear_peak(const uint8_t *g711, size_t nbytes)
 }
 
 /**
- * celestia_old: 16kHz G.711 A-law 下采样为 8kHz——取偶数索引字节 0,2,4,...
- * （μ-law 采集时同样按字节隔一取一，与旧工程仅 PCMA 路径一致）
+ * celestia_old downsamples 16 kHz G.711 A-law to 8 kHz by taking even bytes
+ * 0, 2, 4, ... The same stride is used for u-law capture, matching the old
+ * PCMA-only path.
  */
 static int downsample_g711a_16k_to_8k(const uint8_t *input, int input_len, uint8_t *output)
 {
@@ -1374,9 +1376,10 @@ static int downsample_g711a_16k_to_8k(const uint8_t *input, int input_len, uint8
     return output_len;
 }
 
-/* 火山 RTC 官方要求默认 20 ms 发包。8 kHz G.711A 下 20 ms = 160 B，
- * 而硬件采集帧是 256 B（32 ms）。这里按 160 B 边界重切：字节顺序不变，
- * 只把打包节奏对齐到官方值，避免服务端按 20 ms 重打包时时间轴漂移。 */
+/* Volc RTC expects 20 ms packets by default. At 8 kHz G.711A that is 160
+ * bytes, while the capture frame is 256 bytes (32 ms). Repack on 160-byte
+ * boundaries without reordering bytes so the server does not drift when it
+ * repacks to 20 ms. */
 #define VOLC_UPLINK_FRAME_BYTES 160
 static uint8_t s_up20_q[VOLC_PCMA_PROC_MAX * 2];
 static size_t s_up20_q_len;
@@ -1448,8 +1451,8 @@ static int send_audio_data_callback(int handle, media_frame_info_t *frame, void 
         return 0;
     }
 
-    /* 按键说话（PTT）未按下：上行发 G.711 静音帧（0xD5），
-     * 保持 RTP 节拍与服务端 VAD 静默，不反复开关采集。 */
+    /* Push-to-talk released: send G.711 silence (0xD5) so RTP timing and
+     * server VAD stay quiet without toggling capture. */
     if (!s_volc_voice_enable) {
         static uint8_t s_silence_buf[VOLC_PCMA_PROC_MAX];
         size_t send_n = frame->data_len;
@@ -1491,7 +1494,7 @@ static int send_audio_data_callback(int handle, media_frame_info_t *frame, void 
         }
     }
 
-    /* celestia_old 逻辑：8k 直发；否则 downsample_g711a_16k_to_8k 再发 */
+    /* celestia_old: send 8 kHz as-is, otherwise downsample_g711a_16k_to_8k first. */
     if (frame->sample_rate == 8000) {
         static int16_t s_near_pcm[480];
         static uint8_t s_near_pcma[480];
@@ -1617,8 +1620,9 @@ static int send_audio_data_callback(int handle, media_frame_info_t *frame, void 
 
 
 /*
- * 与旧版一致：先打开直播采集，再 stream_reg_client。
- * 回调里的 frame 就是麦克风编码，原样 byte_rtc_send_audio_data。不调用 talk_start。
+ * Same as the previous build: open live capture, then stream_reg_client.
+ * The callback frame is the encoded microphone and is sent with
+ * byte_rtc_send_audio_data. Do not call talk_start.
  */
 int start_send_audio(void)
 {
@@ -1640,7 +1644,7 @@ int start_send_audio(void)
     else
         ai_ret = audio_service_open_input_streams();
 
-    /* 先开麦再开喇叭，AEC 才能在开 AO 时找到 AI。不调用 talk_start。 */
+    /* Open the microphone before the speaker so AEC can see AI when AO starts. Do not call talk_start. */
     (void)audio_service_playback_start(0);
 
     (void)audio_service_discard_stream_backlog(0);
@@ -1877,10 +1881,10 @@ static void byte_rtc_on_audio_data(byte_rtc_engine_t engine, const char* room, c
         return;
     }
 
-    /* 下行 PCM 写入 far 环（实时覆盖）+ 标记是否在真正说话，供上行压制/相关诊断。 */
+    /* Write downlink PCM into the far ring (overwrite) and mark real speech for uplink gating and diagnostics. */
     volc_far_push(output_buf_8k, samples_8k);
 
-    /* AO talk 路径已是 8k，直送 PCM 避免 16k 上采样再降采样 */
+    /* The AO talk path is already 8 kHz. Send PCM directly instead of upsampling to 16 kHz and back. */
     media_frame_info_t frame = {0};
     frame.data = (unsigned char *)output_buf_8k;
     frame.data_len = (unsigned int)(samples_8k * sizeof(int16_t));
@@ -1999,27 +2003,27 @@ static int volc_parse_recv_text_json(const char *json_string,char **text_out,cha
 {
     if (!json_string) return -1;
 
-    // 解析JSON
+    // Parse JSON
     cJSON *root = cJSON_Parse(json_string);
     if (!root) {
         fprintf(stderr, "JSON 解析失败: %s\n", cJSON_GetErrorPtr());
         return -1;
     }
 
-    // 检查是否为对象
+    // Require an object
     if (root->type != cJSON_Object) {
         fprintf(stderr, "根对象不是JSON 对象\n");
         cJSON_Delete(root);
         return -1;
     }
 
-    // 提取 type
+    // Read type
 //    cJSON *type_obj = cJSON_GetObjectItem(root, "type");
 //    if (type_obj && type_obj->type == cJSON_String) {
 //        response->type = strdup(type_obj->valuestring);
 //    }
 
-    // 提取 data 数组
+    // Read the data array
     cJSON *data_array = cJSON_GetObjectItem(root, "data");
     if (!data_array || data_array->type != cJSON_Array) {
         fprintf(stderr, "缺少 'data' 数组\n");
@@ -2029,7 +2033,7 @@ static int volc_parse_recv_text_json(const char *json_string,char **text_out,cha
 
     int count = cJSON_GetArraySize(data_array);
 
-    // 遍历数组，解析每个元
+    // Walk the array and parse each element
     cJSON *item = data_array->child;
     for (int i = 0; i < count; i++) {
         if (!item) break;
@@ -2090,7 +2094,7 @@ static int volc_parse_recv_text_json(const char *json_string,char **text_out,cha
         // timestamp
         cJSON *ts = cJSON_GetObjectItem(item, "timestamp");
         if (ts && ts->type == cJSON_Number) {
-            *time = ts->valuedouble;  // double 可容long long
+            *time = ts->valuedouble;  // double holds the timestamp
         }
 
         // userId
@@ -2103,7 +2107,7 @@ static int volc_parse_recv_text_json(const char *json_string,char **text_out,cha
         item = item->next;
     }
 
-    // 释放 JSON 
+    // Release the JSON object
     cJSON_Delete(root);
     return 0;
 }
@@ -2140,7 +2144,7 @@ void byte_rtc_on_message_received(byte_rtc_engine_t engine, const char* room, co
 	{
 		user = 1;
 	}
-	/* Bot 一句结束 (para=1)：半双工下立即放开上行 gate */
+	/* Bot finished one sentence (para=1): open the uplink gate immediately in half duplex. */
 	if (!volc_agent_full_duplex() && user == 1 && paragraph == 1) {
 		s_volc_bot_audio_active = 0;
 		s_volc_bot_audio_last_ms = 0;
@@ -2155,7 +2159,7 @@ void byte_rtc_on_message_received(byte_rtc_engine_t engine, const char* room, co
             return;
         }
 
-        /* self_asr 流式 para=0 极高频入队会打满 64 深度队列；整句 para=1 必打 log */
+        /* Streaming self_asr para=0 would fill the 64-deep queue. Log the finished sentence at para=1. */
         int push_to_ui_queue = (user != 0) || (paragraph != 0);
         int force_log = (user == 0 && paragraph == 1);
         if (user == 1 && paragraph == 0) {
@@ -2523,7 +2527,7 @@ static void volc_engine_stop_cloud_task(void)
 //	return 0;
 //}
 
-/* 彻底释放 RTC engine，避免 deinit 后 channel_joined 仍为 true 导致二次 init 假在房 */
+/* Destroy the RTC engine. Otherwise channel_joined stays true after deinit and the next init looks joined. */
 static void volc_rtc_engine_release(void)
 {
     byte_rtc_engine_t engine = g_byte_rtc_data.engine;
@@ -2573,7 +2577,7 @@ int volc_engine_init()
     s_volc_rtc_callbacks_ok = 0;
     volc_dl_pend_clear();
 
-    /* 每次进入会话：上行默认静音（按键说话）。画面开关在读完 ini 后再定。 */
+    /* Each session starts with uplink muted (push-to-talk). The video switch is set after the ini is read. */
     s_volc_voice_enable = 0;
     s_volc_video_enable = 0;
 
@@ -2614,7 +2618,7 @@ int volc_engine_init()
     }
 #endif
 
-    /* 上次退出若 multimedia_close 过，需重新 open，否则 app_main 指针指向已 teardown 的单例 */
+    /* If the previous exit called multimedia_close, open it again or app_main still points at the torn-down singleton. */
     {
         multimedia_t *mm = NULL;
         if (multimedia_open(&mm) != 0 || mm == NULL) {
@@ -2646,7 +2650,7 @@ int volc_engine_init()
             break;
     }
 
-    /* 按新需求：先把本地音视频流初始化好（至少保证播放链路可用），再连接火山服务器。 */
+    /* Bring up the local audio and video path, at least playback, before connecting to the Volc server. */
     /* Video preview before join; mic uplink starts in byte_rtc_on_join_channel_success. */
     (void)volc_start_media(0);
 
@@ -2759,7 +2763,7 @@ int volc_engine_init()
     /*
      * Pre-open mic + AO before join_room. Welcome TTS often lands within tens of
      * ms after join; opening AI/AO only in the join callback costs ~1.5s and
-     * drops the head of "你好呀，我是小凯". Uplink stays gated by rtc_ok until join.
+     * drops the head of the greeting. Uplink stays gated by rtc_ok until join.
      */
     log_info("volc: pre-open audio (mic+AO) before join_room");
     (void)start_send_audio();
@@ -2797,17 +2801,17 @@ int volc_engine_deinit()
              g_volc_engine_inited, (void *)g_byte_rtc_data.engine,
              g_byte_rtc_data.channel_joined ? 1 : 0);
 
-    /* 先于其它步骤，避免 destroy 过程中仍有回调入队/写多媒体 */
+    /* Do this before the other steps so callbacks cannot enqueue or write media during destroy. */
     s_volc_rtc_callbacks_ok = 0;
     volc_dl_pend_clear();
 
-    /* 立刻禁止下行播放与上行发送（SDK 仍可回调，但回调内直接 return） */
+    /* Stop downlink playback and uplink send immediately. The SDK may still callback, and those callbacks return at once. */
     g_volc_engine_play = 0;
 
     stop_send_video();
     stop_send_audio();
 
-    /* 先关 talk 输出流并静音 AO，避免 ring buffer 继续播 RTC 已拉取的 PCM */
+    /* Close the talk output and mute AO so the ring does not keep playing PCM already pulled from RTC. */
     if (live_stream_mgr.multimedia && live_stream_mgr.multimedia->audio) {
         if (live_stream_mgr.multimedia->audio->out_set_volume) {
             (void)live_stream_mgr.multimedia->audio->out_set_volume(0, 0);
@@ -2819,11 +2823,12 @@ int volc_engine_deinit()
 
     volc_rtc_engine_release();
 
-    /* 停止云端 VoiceChat 任务，避免下次进入返回 task already started */
+    /* Stop the cloud VoiceChat task so the next entry does not get task already started. */
     volc_engine_stop_cloud_task();
 
-    /* 多媒体生命周期仍由系统主程序统一管理，这里不再调用 multimedia_close()，
-     * 以避免 Volc 内部线程尚未完全退出时提前销毁 HAL/manager 造成崩溃。 */
+    /* The system main still owns the multimedia lifetime. Do not call
+     * multimedia_close() here: destroying the HAL while a Volc thread is
+     * still exiting crashes. */
 
     g_volc_engine_inited = 0;
     s_volc_deinit_in_progress = 0;

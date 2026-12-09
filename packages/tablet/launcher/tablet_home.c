@@ -70,7 +70,7 @@
 #define LAUNCHER_FONT_TIME      GUI_SCALE(80)  /* rendered size; Montserrat 48 scaled up */
 #define LAUNCHER_FONT_DATE      GUI_SCALE(24)  /* weekday+month line on the date card */
 #define LAUNCHER_FONT_DAY       GUI_SCALE(72)  /* big bold day-of-month, fills lower card */
-#define LAUNCHER_FONT_LUNAR     GUI_SCALE(14)  /* 农历, vertical column beside the day */
+#define LAUNCHER_FONT_LUNAR     GUI_SCALE(14)  /* lunar date, vertical column beside the day */
 #define LAUNCHER_FONT_WEATHER   GUI_SCALE(20)  /* minimal weather text on the date card */
 #define LAUNCHER_FONT_MENU      GUI_SCALE(20)
 /* Ink on the dark wallpaper. Menu stays 20 so the home bitmap font is used. */
@@ -119,10 +119,10 @@ typedef struct {
     lv_obj_t *label_time;
     lv_obj_t *label_sec;        /* small seconds, bottom right of the clock card */
     lv_obj_t *card_date;        /* right widget card: date + lunar + weather */
-    lv_obj_t *label_date_top;   /* e.g. "#4DA3FF 星期二# 11月" */
+    lv_obj_t *label_date_top;   /* e.g. "#4DA3FF Tuesday# November" */
     lv_obj_t *label_date_day;   /* e.g. "3" (bold) */
-    lv_obj_t *label_lunar;      /* e.g. 九/月/廿/五 vertical, beside the day */
-    lv_obj_t *label_weather;    /* e.g. "晴 25℃" small, bottom right of the card */
+    lv_obj_t *label_lunar;      /* lunar month and day, vertical, beside the day */
+    lv_obj_t *label_weather;    /* e.g. "Clear 25C" small, bottom right of the card */
 } tablet_home_date_time_t;
 
 typedef struct {
@@ -239,7 +239,7 @@ static void tablet_home_try_set_background(lv_obj_t *main)
 }
 
 #ifdef CONFIG_APP_TABLET_CAMERA
-/* launcher 只通过 JSON/app manifest 启动应用，不做静态调用 */
+/* The launcher starts apps only from the JSON manifest. No static calls. */
 #endif
 
 /**********************
@@ -844,7 +844,7 @@ static int solar_to_lunar(const struct tm *t, int *l_month, int *l_day, int *l_l
     return 0;
 }
 
-/* 农历竖排: '\n' after each 3-byte UTF-8 char. */
+/* Vertical lunar text: insert a newline after each UTF-8 character. */
 static void lunar_text_vertical(char *out, size_t cap, const char *s)
 {
     size_t o = 0;
@@ -1090,7 +1090,7 @@ typedef enum {
     LAUNCHER_ICON_GLYPH = 0,    /* st->glyph: LV_SYMBOL_* in the builtin FA range */
     LAUNCHER_ICON_CHAT,         /* speech bubble + typing dots (AI conversation) */
     LAUNCHER_ICON_CAMERA,       /* body + viewfinder bump + lens ring */
-    LAUNCHER_ICON_SCREEN_CAM,   /* portrait screen device + lens (带屏摄像机) */
+    LAUNCHER_ICON_SCREEN_CAM,   /* portrait screen device with a lens */
     LAUNCHER_ICON_GAMEPAD,      /* capsule body + grips + D-pad + dots (games) */
     LAUNCHER_ICON_MIC,          /* capsule head + stem + base (recording) */
     LAUNCHER_ICON_CALENDAR,     /* binder rings + header bar + dot grid */
@@ -1280,7 +1280,7 @@ static void launcher_icon_draw_chat(lv_obj_t *box)
 }
 
 /* Composed white camera on the gradient. Plain: landscape body + viewfinder
- * bump + lens ring. 带屏摄像机: portrait screen device + lens + status dot. */
+ * bump + lens ring. Screen camera: portrait device, lens, and a status dot. */
 static void launcher_icon_draw_camera(lv_obj_t *box, bool with_screen, uint32_t accent)
 {
     lv_coord_t bw, bh;
@@ -1923,15 +1923,16 @@ static void *launcher_prepare_app_thread(void *arg)
         return NULL;
     app = s_launch_app;
     /*
-     * 先 dlopen 应用本身，再尝试拉 multimedia/network。
-     * Settings 在 flash（/usr/apps/setting），不依赖 /mnt/install；若先
-     * open_multimedia，U 盘未就绪时会失败，且不应挡住 Settings 进入
-     * （存储模式还要进 Settings 才能切 local/usb_msc）。
+     * dlopen the app first, then try multimedia and network.
+     * Settings is on flash (/usr/apps/setting) and does not need
+     * /mnt/install. Opening multimedia first fails when the USB disk is
+     * absent and must not block Settings, because storage mode is switched
+     * from Settings.
      */
     so = launcher_dlopen_entry(app);
     if (seq != s_launch_seq)
         return NULL;
-    /* Settings 进入不强制 multimedia；相机相关页再按需 open。 */
+    /* Entering Settings does not require multimedia. Camera pages open it on demand. */
     if (app && app->app_id && strcmp(app->app_id, "setting") != 0)
         (void)app_main_open_multimedia_handle();
     (void)app_main_open_network_handle();
@@ -1954,13 +1955,17 @@ static void event_callback_menu_app(lv_event_t *e)
     if (!main)
         return;
 
-    /* 进程型应用（exec）：fork+execl 执行 install_path 下的脚本/二进制后直接
-     * 返回，不 dlopen 进本进程。不经 shell（无 sh -c 注入面）；双 fork+setsid
-     * 等价原 sh 的 & 脱离——应用自己接管 fb/IPU/AO 并结束本进程（如 emu：
-     * 杀桌面→游戏→退出拉回桌面）。
-     * 脚本 stdout/stderr 落 /tmp 便于排查启动失败。
-     * 连点去抖：一次触摸可能派生多次 clicked；exec 型应用启动即接管桌面，
-     * 重复 exec 会让两个启动脚本互踩（后者秒退并错误地拉回桌面）。 */
+    /* Exec apps: fork and execl the script or binary under install_path,
+     * then return. They are not dlopened into this process. There is no
+     * shell, so there is no sh -c injection. A double fork plus setsid
+     * detaches the child the way a shell background job did. The app takes
+     * over fb, IPU, and AO and stops this process, then the desktop can be
+     * started again when it exits.
+     * Script stdout and stderr go to /tmp so a failed start can be checked.
+     * Debounce clicks: one touch can emit several clicked events. An exec
+     * app takes the desktop immediately, and a second exec makes the two
+     * start scripts fight, so the later one exits and wrongly brings the
+     * desktop back. */
     if (app->exec[0] != '\0') {
         static time_t s_last_exec_click;
         time_t now = time(NULL);
@@ -1994,7 +1999,7 @@ static void event_callback_menu_app(lv_event_t *e)
             return;
         }
         if (pid == 0) {
-            /* 中间子进程：脱离会话再 fork 一次，孙进程被 init 收养（免收尸） */
+            /* Intermediate child: leave the session and fork again so init adopts the grandchild. */
             if (setsid() < 0)
                 _exit(126);
             pid_t grand = fork();
@@ -2002,7 +2007,7 @@ static void event_callback_menu_app(lv_event_t *e)
                 _exit(126);
             if (grand > 0)
                 _exit(0);
-            /* 孙进程：复刻原 `>log 2>&1` 重定向，stdin 接 /dev/null */
+            /* Grandchild: recreate the old `>log 2>&1` redirect and attach stdin to /dev/null. */
             int log_fd = open(log_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
             if (log_fd >= 0) {
                 (void)dup2(log_fd, STDOUT_FILENO);
@@ -2015,7 +2020,7 @@ static void event_callback_menu_app(lv_event_t *e)
                 close(null_fd);
             }
             execl(exec_path, exec_path, (char *)NULL);
-            /* exec 失败：fork 后 stdio 缓冲不可靠，直接 write 原始 fd */
+            /* exec failed: stdio buffering is unsafe after fork, so write the raw fd. */
             {
                 char emsg[128];
                 int elen = snprintf(emsg, sizeof(emsg),
@@ -2028,7 +2033,7 @@ static void event_callback_menu_app(lv_event_t *e)
                 _exit(127);
             }
         }
-        /* 收中间子进程（立即退出，等待时间可忽略）；孙进程已脱离本进程 */
+        /* Reap the intermediate child. It exits immediately. The grandchild is detached. */
         {
             int st;
             while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
@@ -2078,7 +2083,7 @@ static void event_callback_menu_app(lv_event_t *e)
         log_warn("launcher: app prepare thread create failed");
     }
 
-    /* sync fallback：同样先 dlopen 应用，再尝试 mm/net */
+    /* Sync fallback: dlopen the app first, then try multimedia and network. */
     s_launch_so = launcher_dlopen_entry(app);
     if (app && app->app_id && strcmp(app->app_id, "setting") != 0)
         (void)app_main_open_multimedia_handle();
@@ -2168,7 +2173,7 @@ static void second_classes_timer(lv_timer_t *timer)
 #endif
 }
 
-/* 静态菜单分发回调已移除：只保留 event_callback_menu_app(JSON-first) */
+/* The static menu dispatcher is gone. Only event_callback_menu_app (JSON-first) remains. */
 
 /**
  * @brief Deferred: QOI wallpaper + full fonts.

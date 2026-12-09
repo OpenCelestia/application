@@ -13,8 +13,8 @@ typedef struct {
     char install_path[256];
     char entry_so[256];
     char entry_symbol[64];
-    char exec[256];      /* 进程型应用：install_path 下可执行（脚本），点击 fork 执行 */
-    /* 桌面图标描述（app.json 可选）：图形类型、图形名、渐变上/下色 #RRGGBB */
+    char exec[256];      /* Exec app: runnable under install_path. A click forks it. */
+    /* Desktop icon from optional app.json: kind, glyph, and top/bottom colors #RRGGBB. */
     char icon_kind[16];
     char icon_glyph[24];
     char icon_color[16];

@@ -699,7 +699,7 @@ void lan_app_name(const char *name, char *out, size_t out_len)
     if (name == NULL || name[0] == '\0')
         return;
 
-    /* app.json name is "中文(English)". Show one side for the current language. */
+    /* app.json name is "Chinese(English)". Show one side for the current language. */
     open_paren = strchr(name, '(');
     close_paren = open_paren ? strrchr(open_paren, ')') : NULL;
     if (open_paren && close_paren && close_paren[1] == '\0' &&
@@ -873,7 +873,7 @@ lv_res_t tablet_image_set_src(lv_obj_t *obj, const char *name)
     char resolved[384];
     char fs_path[384];
 
-    /* Fallback for 音源定位 (SSL) icon when ssl.png is missing on device */
+    /* Fallback for the sound-source localization (SSL) icon when ssl.png is missing. */
     if (strcmp(name, ICON_SSL_NAME) == 0) {
         if (tablet_resolve_image_path(name, fs_path, sizeof(fs_path)) != 0) {
             use_name = ICON_SSL_FALLBACK;

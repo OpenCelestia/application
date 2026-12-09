@@ -8,9 +8,10 @@
  *
  * libnetwork.so needs media_video_payload_is_keyframe from libmultimedia.so.
  * Settings (flash /usr/apps/setting) DT_NEEDED libnetwork, but multimedia is
- * U 盘化到 /mnt/install — 无 install 时 dlopen(setting) 会因缺符号失败，
- * 而存储模式又必须先进入 Settings。因此在 nova_main 内提供同名实现，
- * 保证 Settings 不依赖 U 盘即可打开；multimedia 稍后仍可 dlopen。
+ * placed on the USB disk at /mnt/install. Without that tree, dlopen(setting)
+ * fails on the missing symbol, and storage mode has to open Settings first.
+ * nova_main therefore provides the same symbol so Settings can open without
+ * the USB disk. multimedia can still be dlopened later.
  */
 #define LOG_TAG "APP MAIN"
 
