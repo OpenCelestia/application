@@ -38,6 +38,20 @@ CFLAGS += $(INCLUDE)
 
 $(shell mkdir -p $(BUILD_DIR))
 
+# Vendor RTC library. The GitHub tree does not keep a copy under lib/.
+# Prefer a private drop-in there; otherwise use the tier-C rootfs copy shipped
+# with the product (anypi_nova / anypi_nova_dev).
+VOLC_RTC_LIB_NAME := libVolcEngineRTCLite.so
+VOLC_RTC_LOCAL_DIR := $(MODULE_ROOT)/lib
+VOLC_RTC_PROJECT_DIR := $(abspath $(dir $(PROJECT_CONFIG_FILE))system/$(CONFIG_SOC_PLATFORM)/$(CONFIG_SOC_SDK_VERSION)/patch/rootfs/utils/usr/lib)
+ifneq ($(wildcard $(VOLC_RTC_LOCAL_DIR)/$(VOLC_RTC_LIB_NAME)),)
+VOLC_RTC_LIB_DIR := $(VOLC_RTC_LOCAL_DIR)
+else ifneq ($(wildcard $(VOLC_RTC_PROJECT_DIR)/$(VOLC_RTC_LIB_NAME)),)
+VOLC_RTC_LIB_DIR := $(VOLC_RTC_PROJECT_DIR)
+else
+VOLC_RTC_LIB_DIR :=
+endif
+
 .PHONY: all install clean
 
 all: $(TARGET_DYNAMIC_LIB) install
@@ -52,9 +66,16 @@ VOLC_ENGINE_SVC_SHLIB_LIBS := -Wl,-rpath,/usr/lib:/mnt/install/lib:/mnt/install/
 	-L$(THIRD_PARTY_INSTALL_DIR)/cjson/lib -lcjson \
 	-L$(THIRD_PARTY_INSTALL_DIR)/curl/lib -lcurl \
 	-L$(THIRD_PARTY_INSTALL_DIR)/mbedtls/lib -lmbedcrypto \
-	-L$(MODULE_ROOT)/lib -lVolcEngineRTCLite \
+	-L$(VOLC_RTC_LIB_DIR) -lVolcEngineRTCLite \
 	-Wl,--as-needed
 $(TARGET_DYNAMIC_LIB): $(OBJS)
+	@if [ -z "$(VOLC_RTC_LIB_DIR)" ] || [ ! -f "$(VOLC_RTC_LIB_DIR)/$(VOLC_RTC_LIB_NAME)" ]; then \
+		echo "ERROR: $(VOLC_RTC_LIB_NAME) not found"; \
+		echo "  looked in $(VOLC_RTC_LOCAL_DIR)"; \
+		echo "  looked in $(VOLC_RTC_PROJECT_DIR)"; \
+		exit 1; \
+	fi
+	@echo "volc_engine: link $(VOLC_RTC_LIB_NAME) from $(VOLC_RTC_LIB_DIR)"
 	$(CC) $(CFLAGS) $(OBJS) -shared -fPIC -o $@ $(LDFLAGS) $(VOLC_ENGINE_SVC_SHLIB_LIBS)
 else
 $(TARGET_DYNAMIC_LIB): $(OBJS)
@@ -71,6 +92,9 @@ install: $(TARGET_DYNAMIC_LIB)
 	@cp -f $(TARGET_DYNAMIC_LIB) $(APPLICATION_INSTALL_DIR)/lib
 	@if [ -d "$(MODULE_ROOT)/lib" ]; then \
 		cp -f $(MODULE_ROOT)/lib/*.so $(APPLICATION_INSTALL_DIR)/lib 2>/dev/null || true; \
+	fi
+	@if [ -n "$(VOLC_RTC_LIB_DIR)" ] && [ -f "$(VOLC_RTC_LIB_DIR)/$(VOLC_RTC_LIB_NAME)" ]; then \
+		cp -f "$(VOLC_RTC_LIB_DIR)/$(VOLC_RTC_LIB_NAME)" $(APPLICATION_INSTALL_DIR)/lib/; \
 	fi
 	@if [ -d "$(MODULE_ROOT)/include" ]; then \
 		cp -f $(MODULE_ROOT)/include/* $(APPLICATION_INSTALL_DIR)/include/ 2>/dev/null || true; \
