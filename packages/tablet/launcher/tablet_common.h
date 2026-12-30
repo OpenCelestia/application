@@ -142,7 +142,16 @@ void close_saving_hint(void);
 typedef void (*footer_btn_cb_t)(lv_obj_t *msgbox, uint32_t btn_id);
 
 /**
- * @brief Create message box with footer buttons.
+ * Message-box visual preset. Default for existing callers is DARK_CARD.
+ * LIGHT_FRIENDLY matches msgbox_show_restart_waiting (LVGL light surfaces).
+ */
+typedef enum {
+    MSGBOX_SKIN_DARK_CARD = 0,
+    MSGBOX_SKIN_LIGHT_FRIENDLY = 1,
+} msgbox_skin_t;
+
+/**
+ * @brief Create message box with footer buttons (dark-card skin).
  * @param parent     Parent LVGL object.
  * @param title      Title text.
  * @param content    Body text.
@@ -157,6 +166,19 @@ lv_obj_t *msgbox_create_with_footer(
     const char * content,
     const char * btn_texts[],
     footer_btn_cb_t btn_cb, int has_close_btn);
+
+/**
+ * @brief Create message box with footer buttons and an explicit skin.
+ * @details Same as msgbox_create_with_footer when skin is MSGBOX_SKIN_DARK_CARD.
+ *          MSGBOX_SKIN_LIGHT_FRIENDLY follows restart-wait dialog look.
+ */
+lv_obj_t *msgbox_create_with_footer_ex(
+    lv_obj_t * parent,
+    const char * title,
+    const char * content,
+    const char * btn_texts[],
+    footer_btn_cb_t btn_cb, int has_close_btn,
+    msgbox_skin_t skin);
 
 /**
  * @brief Full-screen opaque overlay + top-layer restart wait dialog (no buttons).
@@ -264,6 +286,138 @@ int nova_af_handle_preview_tap(void *multimedia, lv_obj_t *preview_obj, nova_af_
  * @return 0 on trigger ok, <0 otherwise
  */
 int nova_af_trigger_center_once(void *multimedia, int *triggered_flag);
+
+/*********************
+ *  UNIFIED UI TOKENS
+ *********************/
+/* Design-board unified tokens (2026-12, see the component comparison sheet + devstudio design board).
+ * Sizes are 800x480 reference px; wrap with GUI_SCALE()/GUI_SCALE_VER() at use sites. */
+#define TABLET_UI_COLOR_ACCENT          0xFFCC00    /**< unified accent (was per-app blue/orange/red) */
+#define TABLET_UI_COLOR_DANGER          0xFF3B30    /**< danger / REC red */
+#define TABLET_UI_COLOR_OK              0x34C759    /**< success / selected */
+#define TABLET_UI_COLOR_BUSY            0x8E8E93    /**< processing state */
+#define TABLET_UI_COLOR_PAGE_BG         0x101014    /**< page background */
+#define TABLET_UI_COLOR_PANEL           0x1A1A1F    /**< solid top bar / panel */
+#define TABLET_UI_COLOR_CARD            0x26262C    /**< card / row surface */
+#define TABLET_UI_COLOR_BORDER          0x2C2C32    /**< card border / slider track */
+#define TABLET_UI_COLOR_BTN_SECONDARY   0x3A3A3C    /**< secondary button / back pill bg */
+#define TABLET_UI_COLOR_ROW_PRESSED     0x33333A    /**< row/button pressed surface */
+#define TABLET_UI_COLOR_TEXT_MAIN       0xFFFFFF    /**< primary text */
+#define TABLET_UI_COLOR_TEXT_DIM        0x9A9AA0    /**< secondary text */
+
+#define TABLET_UI_SIZE_TEXT_S           20          /**< meta text */
+#define TABLET_UI_SIZE_TEXT_M           22          /**< body / row text */
+#define TABLET_UI_SIZE_TEXT_L           28          /**< emphasized body */
+#define TABLET_UI_SIZE_TITLE            40          /**< top bar title */
+#define TABLET_UI_SIZE_NUM              48          /**< large numeral */
+
+#define TABLET_UI_RADIUS_S              8           /**< small chips */
+#define TABLET_UI_RADIUS_M              12          /**< rows / small cards */
+#define TABLET_UI_RADIUS_L              16          /**< cards / dialogs */
+
+/** Button visual variants for tablet_ui_create_button(). */
+typedef enum {
+    TABLET_UI_BTN_PRIMARY = 0,   /**< accent bg (#FFCC00), dark text */
+    TABLET_UI_BTN_SECONDARY,     /**< #3A3A3C bg, white text */
+    TABLET_UI_BTN_DANGER,        /**< #FF3B30 bg, white text */
+    TABLET_UI_BTN_GHOST,         /**< transparent bg, 30% white border */
+} tablet_ui_btn_variant_t;
+
+/**
+ * @brief Create a unified pill button (pressed = darken 30%).
+ * @param parent   Parent object.
+ * @param variant  Visual variant.
+ * @param text     Button label.
+ * @param w        Width; 0 uses LV_SIZE_CONTENT.
+ * @param h        Height; 0 uses GUI_SCALE_VER(48).
+ * @return Button object (attach event callbacks at call site), or NULL.
+ */
+lv_obj_t *tablet_ui_create_button(lv_obj_t *parent, tablet_ui_btn_variant_t variant,
+                                  const char *text, int32_t w, int32_t h);
+
+/**
+ * @brief Create a 72x40 back pill (‹ 32px white on #3A3A3C 60%) for sub-overlays.
+ *        App main pages exit via the home bar gesture, not this pill.
+ * @param parent    Parent object.
+ * @param on_click  CLICKED callback (may be NULL).
+ * @param user_data User data for @p on_click (may be NULL).
+ * @return Pill object, or NULL.
+ */
+lv_obj_t *tablet_ui_create_back_pill(lv_obj_t *parent, lv_event_cb_t on_click, void *user_data);
+
+/**
+ * @brief Composite microphone icon (pickup capsule + U bracket + stem + base).
+ *        Reference: volc_engine tablet_volc.c volc_create_mic_icon, 36x40 base.
+ * @param parent   Parent object.
+ * @param size_px  Icon width in reference px (0 uses 36).
+ * @param color    Icon color.
+ * @return Icon container object, or NULL.
+ */
+lv_obj_t *tablet_ui_create_mic_icon(lv_obj_t *parent, int32_t size_px, lv_color_t color);
+
+/**
+ * @brief Unified settings row (w x 52): #26262C r12 border, 22px text left,
+ *        built-in switch (on = #FFCC00) right.
+ * @param parent      Parent object.
+ * @param w           Row width.
+ * @param text        Row title.
+ * @param on          Initial switch state.
+ * @param switch_out  Optional receiver of the lv_switch (may be NULL).
+ * @return Row object, or NULL.
+ */
+lv_obj_t *tablet_ui_create_row_switch(lv_obj_t *parent, int32_t w, const char *text,
+                                      bool on, lv_obj_t **switch_out);
+
+/**
+ * @brief Unified settings row (w x 52): text left + dim value right + chevron.
+ *        Whole row is clickable (pressed = #33333A).
+ * @return Row object, or NULL.
+ */
+lv_obj_t *tablet_ui_create_row_value(lv_obj_t *parent, int32_t w, const char *text,
+                                     const char *value, lv_event_cb_t on_click, void *user_data);
+
+/**
+ * @brief Unified list row (w x 52): icon tile (LV_SYMBOL) + 22px title + 22px dim meta.
+ *        Pressed = #33333A.
+ * @param symbol  LV_SYMBOL_* string for the icon tile (may be NULL to skip).
+ * @return Row object, or NULL.
+ */
+lv_obj_t *tablet_ui_create_list_row(lv_obj_t *parent, int32_t w, const char *symbol,
+                                    const char *title, const char *meta,
+                                    lv_event_cb_t on_click, void *user_data);
+
+/**
+ * @brief One unified tab: 28px text; active adds accent color + 48x3 underline.
+ * @return Tab container object for layout, or NULL.
+ */
+lv_obj_t *tablet_ui_create_tab(lv_obj_t *parent, const char *text, bool active);
+
+/**
+ * @brief Closed unified dropdown face (w x 48): value text + ▾. Popup list is app-owned.
+ * @return Dropdown face object, or NULL.
+ */
+lv_obj_t *tablet_ui_create_dropdown(lv_obj_t *parent, int32_t w, const char *value);
+
+/**
+ * @brief Unified empty state: 48px image symbol + 28px dim text, centered column.
+ * @return Empty-state container object, or NULL.
+ */
+lv_obj_t *tablet_ui_create_empty_state(lv_obj_t *parent, const char *text);
+
+/**
+ * @brief Apply unified card skin: #26262C, r16, 1px #2C2C32 border, no shadow.
+ */
+void tablet_ui_style_card(lv_obj_t *card);
+
+/**
+ * @brief Apply unified slider skin: track #2C2C32, indicator #FFCC00, white knob.
+ */
+void tablet_ui_style_slider(lv_obj_t *slider);
+
+/**
+ * @brief Apply unified bar skin: track #2C2C32, indicator #FFCC00, round caps.
+ */
+void tablet_ui_style_bar(lv_obj_t *bar);
 
 /**********************
  *      MACROS

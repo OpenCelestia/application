@@ -18,6 +18,7 @@ extern "C" {
 typedef enum {
     TABLET_BAT_STATE_INIT = 0,      /* boot, watching level/slope to latch state */
     TABLET_BAT_STATE_CHARGING,
+    TABLET_BAT_STATE_FULL,          /* on charger, voltage on the full plateau */
     TABLET_BAT_STATE_DISCHARGING,
     TABLET_BAT_STATE_SETTLING,      /* plug/unplug seen, waiting for cell relaxation */
 } tablet_battery_state_t;
@@ -28,8 +29,10 @@ int tablet_battery_get_percent(void);
 tablet_battery_state_t tablet_battery_get_state(void);
 
 /*
- * 1 while plugged/charging (state CHARGING, or SETTLING toward charging).
+ * 1 while plugged in (state CHARGING or FULL, or SETTLING toward charging).
  * Inferred from voltage behaviour; no charger GPIO exists on this board.
+ * FULL means "practically full" (charge current tapered on the CV plateau);
+ * actual charge termination is not observable without a CHRG GPIO.
  */
 int tablet_battery_is_charging(void);
 

@@ -599,8 +599,8 @@ static void create_wifi_list_ui(lv_obj_t *cont, network_wifi_scan_result_t wifi_
             lv_obj_set_width(s_wifi_driver_hint, LV_PCT(100));
             lv_label_set_long_mode(s_wifi_driver_hint, LV_LABEL_LONG_WRAP);
             lv_obj_set_style_text_color(s_wifi_driver_hint, lv_color_hex(SETTING_TEXT_SEC), 0);
-            if (tablet_font_get_freetype_font(16))
-                lv_obj_set_style_text_font(s_wifi_driver_hint, tablet_font_get_freetype_font(16), 0);
+            if (tablet_font_get_freetype_font(TABLET_UI_SIZE_TEXT_S))
+                lv_obj_set_style_text_font(s_wifi_driver_hint, tablet_font_get_freetype_font(TABLET_UI_SIZE_TEXT_S), 0);
             else
                 lv_obj_set_style_text_font(s_wifi_driver_hint, tablet_font_get_montserrat_font(14), 0);
             lv_obj_set_style_bg_opa(s_wifi_driver_hint, LV_OPA_0, 0);
@@ -628,8 +628,8 @@ static void create_wifi_list_ui(lv_obj_t *cont, network_wifi_scan_result_t wifi_
             lv_obj_set_width(s_no_networks_label, LV_PCT(100));
             lv_label_set_long_mode(s_no_networks_label, LV_LABEL_LONG_WRAP);
             lv_obj_set_style_text_color(s_no_networks_label, lv_color_hex(SETTING_TEXT_SEC), 0);
-            if (tablet_font_get_freetype_font(16))
-                lv_obj_set_style_text_font(s_no_networks_label, tablet_font_get_freetype_font(16), 0);
+            if (tablet_font_get_freetype_font(TABLET_UI_SIZE_TEXT_S))
+                lv_obj_set_style_text_font(s_no_networks_label, tablet_font_get_freetype_font(TABLET_UI_SIZE_TEXT_S), 0);
             else
                 lv_obj_set_style_text_font(s_no_networks_label, tablet_font_get_montserrat_font(14), 0);
             lv_obj_set_style_bg_opa(s_no_networks_label, LV_OPA_0, 0);
@@ -671,8 +671,8 @@ static void create_wifi_list_ui(lv_obj_t *cont, network_wifi_scan_result_t wifi_
         lv_obj_t * ssid_label = lv_label_create(item_cont);
         lv_label_set_text(ssid_label, item->ssid);
         lv_obj_set_style_text_color(ssid_label, lv_color_hex(SETTING_TEXT), 0);
-        if (tablet_font_get_freetype_font(18))
-            lv_obj_set_style_text_font(ssid_label, tablet_font_get_freetype_font(18), 0);
+        if (tablet_font_get_freetype_font(TABLET_UI_SIZE_TEXT_S))
+            lv_obj_set_style_text_font(ssid_label, tablet_font_get_freetype_font(TABLET_UI_SIZE_TEXT_S), 0);
         else
             lv_obj_set_style_text_font(ssid_label, tablet_font_get_montserrat_font(16), 0);
         lv_label_set_long_mode(ssid_label, LV_LABEL_LONG_DOT);
@@ -1006,8 +1006,8 @@ static void create_wifi_connect_ui(lv_obj_t *parent)
         lv_label_set_text(lbl_rf_txt, t);
     }
     lv_obj_set_style_text_color(lbl_rf_txt, lv_color_hex(SETTING_TEXT), 0);
-    if (tablet_font_get_freetype_font(18))
-        lv_obj_set_style_text_font(lbl_rf_txt, tablet_font_get_freetype_font(18), 0);
+    if (tablet_font_get_freetype_font(TABLET_UI_SIZE_TEXT_S))
+        lv_obj_set_style_text_font(lbl_rf_txt, tablet_font_get_freetype_font(TABLET_UI_SIZE_TEXT_S), 0);
 
     /* SSID input */
     ssid_ta = lv_textarea_create(parent);
@@ -1048,23 +1048,13 @@ static void create_wifi_connect_ui(lv_obj_t *parent)
     }
     lv_keyboard_set_textarea(kb, pwd_ta);
 
-    /* Connect button */
-    lv_obj_t * btn_conn = lv_btn_create(parent);
-    lv_obj_set_size(btn_conn, 130, 50);
-    lv_obj_add_event_cb(btn_conn, btn_event_connect_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_set_style_bg_color(btn_conn, lv_color_hex(SETTING_ACCENT), 0);
-    lv_obj_set_style_bg_grad_color(btn_conn, lv_color_hex(SETTING_ACCENT_DEEP), 0);
-    lv_obj_set_style_bg_grad_dir(btn_conn, LV_GRAD_DIR_VER, 0);
-    lv_obj_set_style_bg_opa(btn_conn, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(btn_conn, GUI_SCALE(12), 0);
-    lv_obj_set_style_shadow_width(btn_conn, GUI_SCALE(8), 0);
-    lv_obj_set_style_shadow_ofs_y(btn_conn, GUI_SCALE_VER(2), 0);
-    lv_obj_set_style_shadow_color(btn_conn, lv_color_hex(SETTING_ACCENT_DEEP), 0);
-    lv_obj_set_style_shadow_opa(btn_conn, LV_OPA_50, 0);
-    wifi_lable_connect = lv_label_create(btn_conn);
-    lv_obj_center(wifi_lable_connect);
-    lv_obj_set_style_text_color(wifi_lable_connect, lv_color_white(), 0);
-    lv_label_set_text(wifi_lable_connect, lan("Connect"));
+    /* Connect button — unified primary capsule (#FFCC00, pressed darken 30%) */
+    lv_obj_t * btn_conn = tablet_ui_create_button(parent, TABLET_UI_BTN_PRIMARY,
+                                                  lan("Connect"), 130, 50);
+    if (btn_conn) {
+        lv_obj_add_event_cb(btn_conn, btn_event_connect_cb, LV_EVENT_CLICKED, NULL);
+        wifi_lable_connect = lv_obj_get_child(btn_conn, 0);
+    }
 
     /* Status area (takes remaining height) */
     lv_obj_t * info_area = lv_obj_create(parent);
@@ -1125,14 +1115,11 @@ static void create_ui(lv_obj_t *parent)
     lv_obj_set_style_bg_color(win_left, lv_color_hex(SETTING_CARD_BG), 0);
     lv_obj_set_style_radius(win_left, GUI_SCALE(16), 0);
     lv_obj_set_style_bg_opa(win_left, LV_OPA_COVER, 0);
-    /* Launcher card recipe: white hairline + soft shadow (after flat_container). */
+    /* Unified card skin: #2C2C32 solid hairline, shadow removed (design board 2026-12). */
     lv_obj_set_style_border_width(win_left, 1, 0);
-    lv_obj_set_style_border_color(win_left, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_border_opa(win_left, SETTING_CARD_BORDER_OPA, 0);
-    lv_obj_set_style_shadow_width(win_left, GUI_SCALE(12), 0);
-    lv_obj_set_style_shadow_ofs_y(win_left, GUI_SCALE_VER(3), 0);
-    lv_obj_set_style_shadow_color(win_left, lv_color_hex(0x000000), 0);
-    lv_obj_set_style_shadow_opa(win_left, LV_OPA_40, 0);
+    lv_obj_set_style_border_color(win_left, lv_color_hex(SETTING_BORDER), 0);
+    lv_obj_set_style_border_opa(win_left, LV_OPA_COVER, 0);
+    lv_obj_set_style_shadow_width(win_left, 0, 0);
     lv_obj_remove_flag(win_left, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
 
     lv_obj_set_scrollbar_mode(win_left, LV_SCROLLBAR_MODE_AUTO);
@@ -1168,19 +1155,16 @@ static void create_ui(lv_obj_t *parent)
     lv_obj_set_flex_flow(win_right, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(win_right, 10, 0);
     lv_obj_set_flex_align(win_right, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-    /* AI tab right column style: CARD_BG card with launcher hairline + shadow */
+    /* AI tab right column style: unified card skin (no launcher hairline/shadow) */
     lv_obj_set_style_pad_all(win_right, 10, 0);
     lv_obj_set_style_bg_color(win_right, lv_color_hex(SETTING_CARD_BG), 0);
     lv_obj_set_style_bg_opa(win_right, LV_OPA_COVER, 0);
     lv_obj_set_style_outline_width(win_right, 0, 0);
     lv_obj_set_style_radius(win_right, GUI_SCALE(16), 0);
     lv_obj_set_style_border_width(win_right, 1, 0);
-    lv_obj_set_style_border_color(win_right, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_border_opa(win_right, SETTING_CARD_BORDER_OPA, 0);
-    lv_obj_set_style_shadow_width(win_right, GUI_SCALE(12), 0);
-    lv_obj_set_style_shadow_ofs_y(win_right, GUI_SCALE_VER(3), 0);
-    lv_obj_set_style_shadow_color(win_right, lv_color_hex(0x000000), 0);
-    lv_obj_set_style_shadow_opa(win_right, LV_OPA_40, 0);
+    lv_obj_set_style_border_color(win_right, lv_color_hex(SETTING_BORDER), 0);
+    lv_obj_set_style_border_opa(win_right, LV_OPA_COVER, 0);
+    lv_obj_set_style_shadow_width(win_right, 0, 0);
     lv_obj_remove_flag(win_right, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
     create_wifi_connect_ui(win_right);
 }

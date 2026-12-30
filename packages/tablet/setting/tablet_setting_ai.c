@@ -122,13 +122,10 @@ list_box_with_checks_t *create_list_box_with_checks(lv_obj_t *parent, const char
     lv_obj_set_style_pad_all(lb->list_box, 10, 0);
     lv_obj_set_style_bg_color(lb->list_box, lv_color_hex(SETTING_CARD_BG), 0);
     lv_obj_set_style_border_width(lb->list_box, 1, 0);
-    lv_obj_set_style_border_color(lb->list_box, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_border_opa(lb->list_box, SETTING_CARD_BORDER_OPA, 0);
+    lv_obj_set_style_border_color(lb->list_box, lv_color_hex(SETTING_BORDER), 0);
+    lv_obj_set_style_border_opa(lb->list_box, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(lb->list_box, GUI_SCALE(16), 0);
-    lv_obj_set_style_shadow_width(lb->list_box, GUI_SCALE(12), 0);
-    lv_obj_set_style_shadow_ofs_y(lb->list_box, GUI_SCALE_VER(3), 0);
-    lv_obj_set_style_shadow_color(lb->list_box, lv_color_hex(0x000000), 0);
-    lv_obj_set_style_shadow_opa(lb->list_box, LV_OPA_40, 0);
+    lv_obj_set_style_shadow_width(lb->list_box, 0, 0);
 
     /* Select-all button (optional) */
     // lb->select_all_btn = lv_btn_create(lb->list_box);
@@ -147,7 +144,7 @@ list_box_with_checks_t *create_list_box_with_checks(lv_obj_t *parent, const char
     lv_obj_t *section_title = lv_label_create(lb->list_box);
     lv_label_set_text(section_title, lan("AI options") ? lan("AI options") : "AI options");
     lv_obj_set_style_text_color(section_title, lv_color_hex(SETTING_TEXT_SEC), 0);
-    lv_obj_set_style_text_font(section_title, tablet_font_get_freetype_font(18) ? tablet_font_get_freetype_font(18) : tablet_font_get_montserrat_font(14), 0);
+    lv_obj_set_style_text_font(section_title, tablet_font_get_freetype_font(TABLET_UI_SIZE_TEXT_S) ? tablet_font_get_freetype_font(TABLET_UI_SIZE_TEXT_S) : tablet_font_get_montserrat_font(14), 0);
     /* First sub_list_box created when we add the first item (so first row is not empty) */
     lv_obj_t *sub_list_box = NULL;
 
@@ -203,7 +200,7 @@ list_box_with_checks_t *create_list_box_with_checks(lv_obj_t *parent, const char
         lv_obj_t *label = lv_label_create(item);
         lb->lables[i] = label;
         lv_label_set_text(label, lan(options[i].name));
-        lv_font_t *font_item = tablet_font_get_freetype_font(18);
+        lv_font_t *font_item = tablet_font_get_freetype_font(TABLET_UI_SIZE_TEXT_S);
         if (!font_item)
             font_item = tablet_font_get_freetype_font(20);
         if (font_item)
@@ -229,13 +226,10 @@ list_box_with_checks_t *create_list_box_with_checks(lv_obj_t *parent, const char
     lv_obj_set_style_pad_all(right_side_obj, 10, 0);
     lv_obj_set_style_bg_color(right_side_obj, lv_color_hex(SETTING_CARD_BG), 0);
     lv_obj_set_style_border_width(right_side_obj, 1, 0);
-    lv_obj_set_style_border_color(right_side_obj, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_border_opa(right_side_obj, SETTING_CARD_BORDER_OPA, 0);
+    lv_obj_set_style_border_color(right_side_obj, lv_color_hex(SETTING_BORDER), 0);
+    lv_obj_set_style_border_opa(right_side_obj, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(right_side_obj, GUI_SCALE(16), 0);
-    lv_obj_set_style_shadow_width(right_side_obj, GUI_SCALE(12), 0);
-    lv_obj_set_style_shadow_ofs_y(right_side_obj, GUI_SCALE_VER(3), 0);
-    lv_obj_set_style_shadow_color(right_side_obj, lv_color_hex(0x000000), 0);
-    lv_obj_set_style_shadow_opa(right_side_obj, LV_OPA_40, 0);
+    lv_obj_set_style_shadow_width(right_side_obj, 0, 0);
 
     lv_obj_t * dropdown = lv_dropdown_create(right_side_obj);
     lv_font_t *font_20 = tablet_font_get_freetype_font(20);
@@ -255,28 +249,14 @@ list_box_with_checks_t *create_list_box_with_checks(lv_obj_t *parent, const char
     lv_obj_set_style_border_width(spacer, 0, 0);
     lv_obj_set_style_bg_opa(spacer, LV_OPA_TRANSP, 0);
 
-    /* Confirm button */
-    lv_obj_t *confirm_btn = lv_btn_create(right_side_obj);
-    // lv_obj_set_size(confirm_btn, LV_PCT(100), 50);
-    /* Align window to parent right-center */
-    lv_obj_align(confirm_btn, LV_ALIGN_BOTTOM_RIGHT, 5, 0);
-    lv_obj_set_size(confirm_btn, 100, 50);
-
-    /* Confirm button: same blue gradient as the launcher's generated icons. */
-    lv_obj_set_style_bg_color(confirm_btn, lv_color_hex(SETTING_ACCENT), 0);
-    lv_obj_set_style_bg_grad_color(confirm_btn, lv_color_hex(SETTING_ACCENT_DEEP), 0);
-    lv_obj_set_style_bg_grad_dir(confirm_btn, LV_GRAD_DIR_VER, 0);
-    lv_obj_set_style_radius(confirm_btn, GUI_SCALE(12), 0);
-    lv_obj_set_style_shadow_width(confirm_btn, GUI_SCALE(8), 0);
-    lv_obj_set_style_shadow_ofs_y(confirm_btn, GUI_SCALE_VER(2), 0);
-    lv_obj_set_style_shadow_color(confirm_btn, lv_color_hex(SETTING_ACCENT_DEEP), 0);
-    lv_obj_set_style_shadow_opa(confirm_btn, LV_OPA_50, 0);
-
-    lv_obj_t *confirm_label = lv_label_create(confirm_btn);
-    lv_label_set_text(confirm_label, lan("ok"));
-    lv_obj_center(confirm_label);
-    lv_obj_set_style_text_color(confirm_label, lv_color_white(), 0);
-    lv_obj_add_event_cb(confirm_btn, confirm_event_handler, LV_EVENT_CLICKED, lb);
+    /* Confirm button — unified primary capsule (#FFCC00, pressed darken 30%) */
+    lv_obj_t *confirm_btn = tablet_ui_create_button(right_side_obj, TABLET_UI_BTN_PRIMARY,
+                                                    lan("ok"), 100, 50);
+    if (confirm_btn) {
+        /* Align window to parent right-center */
+        lv_obj_align(confirm_btn, LV_ALIGN_BOTTOM_RIGHT, 5, 0);
+        lv_obj_add_event_cb(confirm_btn, confirm_event_handler, LV_EVENT_CLICKED, lb);
+    }
 
     enable_or_disable_mode_init(lb);
 
@@ -290,8 +270,8 @@ list_box_with_checks_t *create_list_box_with_checks(lv_obj_t *parent, const char
  * Check if selected mode count exceeds limit or conflicts.
  * @return 0 ok, 1 max modes reached, 2 conflict with existing selection.
  */
- //判断模型是否超过最大同时运行个数
- //返回值: 0表示检查通过; 1表示达到最大运行个数; 2表示当前选择的模型与之前的模型有冲突
+ // Check whether the model count exceeds the concurrent limit.
+ // Return: 0 ok, 1 concurrent limit reached, 2 selected model conflicts with a running model.
  int check_mode(list_box_with_checks_t *lb, int select_id)
  {
     media_ai_mode_config_t* cur_mode_info = NULL;
@@ -359,7 +339,7 @@ int enable_or_disable_obj(list_box_with_checks_t *lb, int index, int enable)
     {
         lv_obj_add_state(lb->checkboxes[index], LV_STATE_DISABLED);
         //lv_obj_set_style_text_color(lb->lables[index], lv_color_white(), 0);
-        // 使用调色板灰度 (0-9, 0最暗, 9最亮)
+        // Use palette gray (0-9, 0 darkest, 9 brightest).
         lv_obj_set_style_text_color(lb->lables[index], lv_color_hex(0x808080), 0);
     }
     return 1;
@@ -374,7 +354,7 @@ int enable_or_disable_mode(list_box_with_checks_t *lb, int index, int enable)
     {
         if(index == 2)
         {
-            // 禁用复选框（不可交互）
+            // Disable the checkbox (not interactive).
             enable_or_disable_obj(lb, 0, 0);
             enable_or_disable_obj(lb, 1, 0);
             enable_or_disable_obj(lb, 3, 0);
@@ -385,13 +365,13 @@ int enable_or_disable_mode(list_box_with_checks_t *lb, int index, int enable)
         }
         else if(index == 0 || index == 1)
         {
-            // 禁用复选框（不可交互）
+            // Disable the checkbox (not interactive).
             enable_or_disable_obj(lb, 2, 0);
             //log_warn("index=%d enable=%d", index, enable);
         }
         else if(index == 3)
         {
-            // 禁用复选框（不可交互）
+            // Disable the checkbox (not interactive).
             enable_or_disable_obj(lb, 2, 0);
             enable_or_disable_obj(lb, 4, 0);
             enable_or_disable_obj(lb, 5, 0);
@@ -400,7 +380,7 @@ int enable_or_disable_mode(list_box_with_checks_t *lb, int index, int enable)
         }
         else if(index == 4 || index == 5 || index == 6)
         {
-            // 禁用复选框（不可交互）
+            // Disable the checkbox (not interactive).
             enable_or_disable_obj(lb, 2, 0);
             enable_or_disable_obj(lb, 3, 0);
             //log_warn("index=%d enable=%d", index, enable);
@@ -410,7 +390,7 @@ int enable_or_disable_mode(list_box_with_checks_t *lb, int index, int enable)
     {
         if(index == 2)
         {
-            // 禁用复选框（不可交互）
+            // Disable the checkbox (not interactive).
             enable_or_disable_obj(lb, 0, 1);
             enable_or_disable_obj(lb, 1, 1);
             enable_or_disable_obj(lb, 3, 1);
@@ -432,7 +412,7 @@ int enable_or_disable_mode(list_box_with_checks_t *lb, int index, int enable)
                 enable_or_disable_obj(lb, 6, 1);
             }
             else if(g_ai_config[0].enable == 0 && g_ai_config[1].enable == 0 && g_ai_config[3].enable == 0 && g_ai_config[4].enable == 0 && g_ai_config[5].enable == 0 && g_ai_config[6].enable == 0)
-            // 禁用复选框（不可交互）
+            // Disable the checkbox (not interactive).
             {
                 enable_or_disable_obj(lb, 2, 1);
                 //log_warn("index=%d enable=%d", index, enable);
@@ -597,7 +577,7 @@ lv_result_t tablet_setting_ai_create(lv_obj_t *parent)
         const char *msg = lan("No AI config");
         if (!msg) msg = "No AI config";
         lv_label_set_text(placeholder, msg);
-        lv_obj_set_style_text_font(placeholder, tablet_font_get_freetype_font(18), 0);
+        lv_obj_set_style_text_font(placeholder, tablet_font_get_freetype_font(TABLET_UI_SIZE_TEXT_S), 0);
         lv_obj_set_style_text_color(placeholder, lv_color_hex(SETTING_TEXT_SEC), 0);
         lv_label_set_long_mode(placeholder, LV_LABEL_LONG_WRAP);
         lv_obj_set_width(placeholder, lv_pct(100));

@@ -18,7 +18,9 @@
 #define TABLET_ALBUM_ERR_NOT_READY      (-2)
 
 int tablet_album_is_ready(void);
+int tablet_album_can_save(void);
 int tablet_album_ensure_subdir(const char *subdir, char *out_path, size_t out_len);
+int tablet_album_subdir_path(const char *subdir, char *out_path, size_t out_len);
 void tablet_album_stamp_path(char *buf, size_t buf_size, const char *dir,
                              const char *prefix, const char *ext);
 void tablet_album_show_missing_hint(void);

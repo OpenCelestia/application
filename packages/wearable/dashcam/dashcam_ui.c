@@ -537,7 +537,7 @@ int dashcam_ui_create(lv_obj_t *launcher_main)
         dashcam_preview_init(s_ui.preview_area) != 0)
         log_warn("dashcam: preview init failed");
 
-    if (dashcam_core_start(s_ui.preview_area) != 0)
+    if (dashcam_core_start() != 0)
         log_warn("dashcam: core start failed");
 
     if (s_ui.datetime_label)
@@ -574,8 +574,12 @@ APP_ENTRY_EXPORT void dashcam_ui_destroy(void)
     dashcam_key_latch_stop_timer();
     s_key_latched = 0;
 
-    /* Blocks until current MP4 segment is finalized and RTSP/preview stop. */
+    /* Blocks until current MP4 segment is finalized and RTSP stops. */
     dashcam_core_stop();
+    /* Preview is LVGL-owned (teardown order preserved from the old core_stop). */
+    if (dashcam_preview_available())
+        dashcam_preview_stop();
+    dashcam_preview_deinit();
     s_ui.preview_started = 0;
 
     if (s_ui.root && lv_obj_is_valid(s_ui.root)) {

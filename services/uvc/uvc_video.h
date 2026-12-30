@@ -79,6 +79,7 @@ struct dev_ch_t {
 
 
 int video_uvc_init(fw_video_enc_param *pvenc, AA_STREAM_CB get_frame_fun, AA_RESOLUTION_CB set_resolution_fun);
+int video_uvc_exit(void);
 
 #ifdef __cplusplus
 }

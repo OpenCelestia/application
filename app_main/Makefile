@@ -61,6 +61,16 @@ TARGET ?= $(CONFIG_APP_MAIN_TARGET)
 APP_MAIN_MINIMAL_LINK := $(CONFIG_APP_MAIN_MINIMAL_LINK)
 APP_MAIN_SIZE_OPT := $(if $(strip $(CONFIG_APP_MAIN_SIZE_OPT)),$(CONFIG_APP_MAIN_SIZE_OPT),y)
 APP_MAIN_DYNAMIC_CORE_SO := $(if $(strip $(CONFIG_APP_MAIN_DYNAMIC_CORE_SO)),$(CONFIG_APP_MAIN_DYNAMIC_CORE_SO),y)
+
+# ---- Static core link (APP_MAIN_DYNAMIC_CORE_SO != y) ----
+# Fold framework/hardware/third_party archives AND libstdc++.a into the
+# executable: zero core .so loads at boot. The C++ runtime then lives inside
+# the executable instead of a process-wide libstdc++.so; symbols dlopen()ed
+# modules need from it are exported through the map built further below
+# (gen_core_export_map.sh).
+ifneq ($(APP_MAIN_DYNAMIC_CORE_SO),y)
+APP_MAIN_LIBSTDCXX_A := $(shell $(CC) -print-file-name=libstdc++.a)
+endif
 APP_MAIN_EMBED_FFMPEG := $(CONFIG_APP_MAIN_EMBED_FFMPEG)
 # Diagnostic: set to the .so name (e.g. liblvgl.so) to temporarily hide that single DSO
 # and link its .a instead, verifying whether it causes "hidden symbol referenced by DSO".
@@ -212,7 +222,17 @@ APP_MAIN_AKAUDIOFILTER_FILE := $(firstword $(wildcard \
 # Drop test archives and duplicate paths (long duplicate lists can crash old collect2/ld on uClibc).
 LIBS := $(sort $(LIBS))
 LIBS := $(filter-out %pngtest.a %_test.a,$(LIBS))
+# libakaudiofilter TLS-unsafe exclusion applies to the dynamic-core link only
+# (there libhardware.so and friends also reference it as DSO). With a static
+# core no such DSO exists — fold the archive in (verified on target), plus
+# the static libstdc++.a from the block above; both sit inside the -( )- group
+# so archive order does not matter.
+ifeq ($(APP_MAIN_DYNAMIC_CORE_SO),y)
 LIBS := $(filter-out $(APP_MAIN_TLS_UNSAFE_STATIC_LIBS),$(LIBS))
+else
+LIBS += $(APP_MAIN_TLS_UNSAFE_STATIC_LIBS)
+LIBS += $(APP_MAIN_LIBSTDCXX_A)
+endif
 # libwebsockets mbedtls backend embeds OpenSSL API shims (SSL_*/ERR_*). Static-linking
 # libwebsockets.a next to real libssl/libcrypto causes multiple-definition at ipc_main link.
 # Prefer shared libwebsockets.so (deploy via CONFIG_THIRD_PARTY_SO_ALLOWLIST).
@@ -248,6 +268,97 @@ endif
 ifneq ($(APP_MAIN_DYNAMIC_CORE_SO),y)
 LIBS += $(wildcard $(THIRD_PARTY_INSTALL_DIR)/mbedtls/lib/libmbedcrypto.a)
 LDFLAGS += -Wl,-rpath-link,$(THIRD_PARTY_INSTALL_DIR)/mbedtls/lib
+endif
+
+# Glass-cam package folded into the executable (builtin "libglass_cam_app",
+# see app_config.c load_so_module): only when the aiglass glass_cam package is
+# enabled. Dynamic deps that used to be DT_NEEDED of libglass_cam_app.so then
+# ride on the main executable. Do not pull EIS/SVP into unrelated products.
+ifeq ($(CONFIG_APP_AIGLASS_GLASS_CAM),y)
+ifneq ($(APP_MAIN_DYNAMIC_CORE_SO),y)
+GLASS_CAM_PLATFORM_LIB_DIR := $(dir $(COMPILATION_RULES))platform/lib
+LDFLAGS += -L$(FRAMEWORK_INSTALL_DIR)/lib -L$(GLASS_CAM_PLATFORM_LIB_DIR)
+# Static archives instead of -l:libxxx.so: with a static core there is no DSO
+# left to resolve these against at runtime, and every one of them ships a .a
+# next to the .so (librtsp_protocol.a, libak_eis.a, libmpi_svp.a,
+# libplat_npu.a, libplat_common.a). Folding them in leaves the executable with
+# exactly one NEEDED entry (libc.so), so a single file can replace the old
+# ai_glass_demo without any /usr/lib helper .so.
+LIBS += $(FRAMEWORK_INSTALL_DIR)/lib/librtsp_protocol.a
+LIBS += $(GLASS_CAM_PLATFORM_LIB_DIR)/libak_eis.a
+GLASS_CAM_ENABLE_DETECT ?= 1
+ifeq ($(GLASS_CAM_ENABLE_DETECT),1)
+LIBS += $(GLASS_CAM_PLATFORM_LIB_DIR)/libmpi_svp.a
+LIBS += $(GLASS_CAM_PLATFORM_LIB_DIR)/libplat_npu.a
+LIBS += $(GLASS_CAM_PLATFORM_LIB_DIR)/libplat_common.a
+endif
+LDFLAGS += -Wl,-rpath,/usr/lib \
+	-Wl,-rpath-link,$(GLASS_CAM_PLATFORM_LIB_DIR) \
+	-Wl,-rpath-link,$(FRAMEWORK_INSTALL_DIR)/lib
+endif
+endif
+
+# ---- Static core: dynamic-symbol export map ----
+# With the frameworks folded in, their .so are no longer deployed, so the
+# dlopen()ed package .so (libglass_cam_app.so …) can no longer resolve the
+# framework symbols they reference (AK_BASE_GetOsTimeStamp, camera_manager_init,
+# …) nor the C++ ABI symbols (__cxa_*, _Znwm — underlinked closed-source
+# libak_eis.so) — the executable must export them or dlopen() fails with
+# "symbol not found".
+# It must NOT be a plain -rdynamic though: the executable ranks first in ELF
+# symbol lookup, so exporting everything would shadow the libraries that still
+# ship as .so (libcjson.so, libmbedcrypto.so, SDK .so). gen_core_export_map.sh
+# exports exactly  UND(packaged .so) ∩ (defined(folded .a) ∪ defined(own .o))
+#                  − defined(deployed .so)
+# and re-derives it every build (SDK / package updates need no change here).
+APP_MAIN_EXPORT_MAP := $(BUILD_DIR)/aiglass_core_export.map
+APP_MAIN_EXPORT_FORCE_FILE := $(BUILD_DIR)/aiglass_core_export.syms
+ifeq ($(APP_MAIN_DYNAMIC_CORE_SO),y)
+APP_MAIN_GEN_EXPORT :=
+APP_MAIN_EXPORT_FORCE_ARGS :=
+else
+# Only .so that are actually loaded on target: the package .so (dlopen) plus
+# tmpfs_usr/lib (the source dir of the usr partition). The framework/SDK .so
+# under install/ are the shared twins of the archives folded in here — they are
+# never loaded in static-core mode, so their UND are irrelevant.
+APP_MAIN_EXPORT_SOS := $(wildcard $(APPLICATION_INSTALL_DIR)/lib/lib*.so) \
+	$(wildcard $(ROOTFS_DIR)/tmpfs_usr/lib/lib*.so*)
+APP_MAIN_EXPORT_DEPLOYED := $(wildcard $(ROOTFS_DIR)/tmpfs_usr/lib/lib*.so*) \
+	$(wildcard $(ROOTFS_DIR)/resource/lib/libc.so)
+# Packaging drops these from tmpfs_usr/lib (create_squashfs.sh static branch)
+# — but only AFTER this scan runs, so exclude them here too; otherwise their
+# symbols look "still provided by a .so" and are not exported, and the target
+# fails with "symbol not found" at dlopen time.
+# Keep this list in sync with the `for so in ...` loop in
+# patch/rootfs/create_squashfs.sh (the seven libs folded into the executable).
+APP_MAIN_EXPORT_SKIP_DEPLOYED := libstdc++ libakaudiofilter libsystem_core \
+	libhardware libruntime libnotification libmultimedia libnetwork
+# Package .so also call back into the app itself (app_main_get_multimedia,
+# app_main_open_framework_handles, …). Those symbols live in NO archive — only
+# in the executable's own objects, which do not exist at Makefile parse time.
+# So the map is generated from the link recipe (see $(TARGET)), i.e. after the
+# objects are built, instead of from a parse-time $(shell).
+APP_MAIN_EXPORT_OBJS := $(OBJS)
+ifneq ($(GUI_MODULE),)
+APP_MAIN_EXPORT_OBJS += $(wildcard $(GUI_BUILD_DIR)/launcher_obj/*.o)
+endif
+APP_MAIN_GEN_EXPORT := @NM="$(CROSS_TOOLCHAIN)-nm" MAP="$(APP_MAIN_EXPORT_MAP)" \
+	FORCE="$(APP_MAIN_EXPORT_FORCE_FILE)" \
+	SOS="$(strip $(APP_MAIN_EXPORT_SOS))" \
+	DEPLOYED="$(strip $(APP_MAIN_EXPORT_DEPLOYED))" \
+	SKIP_DEPLOYED="$(APP_MAIN_EXPORT_SKIP_DEPLOYED)" \
+	AS="$(strip $(filter %.a,$(LIBS)))" \
+	OBJS="$(strip $(APP_MAIN_EXPORT_OBJS))" \
+	$(_APP_MAIN_MK_DIR)/gen_core_export_map.sh
+# Arch members holding the needed symbols must be force-loaded (-u) before
+# they can be exported, and the list is only known once the map exists — so it
+# is expanded by the SHELL when the link recipe runs, not by make at parse time.
+# (And no patsubst here: a comma in the replacement text is read as an argument
+# separator, which silently dropped every single -u. Nor may the `&` be escaped:
+# in a sed replacement `\&` is a LITERAL ampersand, not the whole match, so every
+# -u would collapse to `-Wl,-u,&` — the libstdc++ eh_*/new_opnt members then stay
+# out of the link and the C++ ABI symbols are listed in the map but unexported.)
+APP_MAIN_EXPORT_FORCE_ARGS = $$(sed 's|.*|-Wl,-u,&|' $(APP_MAIN_EXPORT_FORCE_FILE) 2>/dev/null)
 endif
 
 # If aliyun (or leftover libaliyun_app.a) needs lws_*, link the shared library instead of .a.
@@ -357,8 +468,34 @@ APP_MAIN_UCLIBC_LD_POST := -lstdc++ -ldl $(APP_MAIN_LD_CORE_TAIL) $(APP_MAIN_GCC
 endif
 
 ifeq ($(APP_MAIN_IS_ARM_UCLIBC),)
+ifeq ($(APP_MAIN_DYNAMIC_CORE_SO),y)
 LDFLAGS += -rdynamic -Wl,-rpath,/lib:/usr/lib -Xlinker "-(" $(LIBS) -Xlinker "-)" -lc -lstdc++ -ldl
 LDFLAGS += $(APP_MAIN_LD_CORE_TAIL)
+else
+# Static core. -rdynamic is REQUIRED even though a version script is used: the
+# version script only decides which symbols are *allowed* to be exported — it
+# is --export-dynamic that actually puts them into the executable's .dynsym.
+# Without it only a handful of ld-default symbols end up exported and dlopen()ed
+# modules still fail with "symbol not found". Together they give exactly what we
+# want: -rdynamic exports, the version script pares it down to the set the
+# dlopen chain needs (~100 syms), instead of every global (+1.1MB).
+# libstdc++ comes from the .a inside the group; the tail carries -static-libgcc
+# (unwind self-contained, no libgcc_s DT_NEEDED).
+LDFLAGS += -rdynamic -Wl,-rpath,/lib:/usr/lib -Xlinker "-(" $(LIBS) -Xlinker "-)" -lc -ldl
+LDFLAGS += -Wl,--version-script=$(APP_MAIN_EXPORT_MAP) $(APP_MAIN_EXPORT_FORCE_ARGS)
+LDFLAGS += $(APP_MAIN_LD_CORE_TAIL)
+
+# Fully static link (musl): libc.a is folded in as well, so the result has no
+# NEEDED entry at all and needs nothing on the board (no /usr/lib deps, no
+# ld-musl). Product opt-in via CONFIG_APP_MAIN_FULLY_STATIC=y.
+# Consequence: musl's static dlopen() returns NULL. Only enable it for products
+# whose settings.json module list is entirely "builtin:" and whose
+# CONFIG_APP_MAIN_DEFER_HEAVY_SO is n.
+APP_MAIN_FULLY_STATIC := $(strip $(CONFIG_APP_MAIN_FULLY_STATIC))
+ifeq ($(APP_MAIN_FULLY_STATIC),y)
+LDFLAGS += -static -no-pie
+endif
+endif
 LDFLAGS += $(APP_MAIN_LD_SIZEOPT)
 endif
 
@@ -370,7 +507,6 @@ INCLUDE += -I$(dir $(PROJECT_CONFIG_FILE))include
 endif
 INCLUDE += -I$(PROJECT_GEN_INCLUDE_DIR)
 INCLUDE += -I$(APPLICATION_INSTALL_DIR)/include
-INCLUDE += -I$(SOC_PLATFORM_INSTALL_DIR)/include
 INCLUDE += -I$(HARDWARE_INSTALL_DIR)/include
 INCLUDE += -I$(FRAMEWORK_INSTALL_DIR)/include/services/multimedia
 INCLUDE += -I$(FRAMEWORK_INSTALL_DIR)/include/services/network
@@ -406,7 +542,15 @@ endif
 
 all: multimedia_dep tablet_build tablet_dep $(TARGET) copy_nfs install_rootfs
 
-$(TARGET): $(OBJS)
+# The export map (and therefore .dynsym) is derived from the .so files the
+# dlopen()ed modules are built against, so a rebuilt package .so MUST relink the
+# executable. Without these prerequisites the executable stays untouched when
+# only application/packages/* changed, the map keeps the previous symbol set, and
+# the fresh .so dies at dlopen time with "symbol not found" (exactly what
+# camera_context_set_uvc_photo_session hit: referenced by the new
+# libglass_cam_app.so, defined in libmultimedia.a, absent from the stale map).
+$(TARGET): $(OBJS) $(APP_MAIN_EXPORT_SOS) $(APP_MAIN_EXPORT_DEPLOYED)
+	$(APP_MAIN_GEN_EXPORT)
 	@echo "Linking app_main $(TARGET)..."
 	@if [ -z "$(LIBS)" ]; then \
 		echo "ERROR: No libraries found! Check library paths."; \

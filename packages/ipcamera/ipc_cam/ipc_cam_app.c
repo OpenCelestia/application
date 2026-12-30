@@ -20,15 +20,20 @@
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
+#include <pthread.h>
+#include "system_macros.h"
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "app_main.h"
 #include "ipc_cam_record.h"
 #include "ipc_cam_rtsp.h"
 #include "ipc_cam_storage.h"
+#include "ipc_cam_ai.h"
 #include "log.h"
 #include "multimedia.h"
 #include "system_time.h"
@@ -230,9 +235,9 @@ static int ipc_cam_wait_network_ready(int timeout_sec)
     while (waited <= timeout_sec) {
         if (ipc_cam_get_local_ipv4(ip, sizeof(ip)) == 0) {
             log_info("ipc_cam: network ready ip=%s (waited=%ds)", ip, waited);
-            /* Brief settle so IGMP join in Nebula sees a stable iface IP. */
+            /* Short settle for IGMP; avoid the old 1s stall when IP is already up. */
             if (waited == 0)
-                system_sleep_ms(1000);
+                system_sleep_ms(200);
             return 1;
         }
         if (waited == 0 || (waited % 5) == 0)
@@ -276,9 +281,60 @@ static int ipc_cam_nebula_open(nebula_protocol_t **nebula)
 #endif
 }
 
+/* Entry points outside the nebula ops table; NULL when the library lacks one. */
+#if IPC_CAM_NEBULA_STATIC
+#define NEBULA_SYM(fn)  (&fn)
+#else
+#define NEBULA_SYM(fn)  ((__typeof__(&fn))dlsym(s_nebula_dl, #fn))
+#endif
+
+/* Nebula features of this app. The card album also needs
+ * CONFIG_APP_NEBULA_CARD_ALBUM=y in the product config. */
+#define IPC_CAM_NEBULA_CAPS  NEBULA_CAP_ALL
+
+void nebula_talk_video_decode_set_enabled(int enable);
+
+static void ipc_cam_nebula_set_media_ready(int ready)
+{
+    __typeof__(&nebula_protocol_set_media_ready) set_ready =
+        NEBULA_SYM(nebula_protocol_set_media_ready);
+
+    if (set_ready)
+        (void)set_ready(ready);
+}
+
+/* Runs after open and before the network starts. */
+static void ipc_cam_nebula_setup(void)
+{
+    __typeof__(&nebula_protocol_set_capability) set_caps =
+        NEBULA_SYM(nebula_protocol_set_capability);
+    __typeof__(&nebula_protocol_set_ai_param_cb) set_ai_cb =
+        NEBULA_SYM(nebula_protocol_set_ai_param_cb);
+    __typeof__(&nebula_protocol_set_sd_format_cb) set_format_cb =
+        NEBULA_SYM(nebula_protocol_set_sd_format_cb);
+    __typeof__(&nebula_talk_video_decode_set_enabled) set_talk_video =
+        NEBULA_SYM(nebula_talk_video_decode_set_enabled);
+
+    if (set_caps)
+        (void)set_caps(IPC_CAM_NEBULA_CAPS);
+    if (set_ai_cb)
+        (void)set_ai_cb(ipc_cam_ai_params_changed);
+    if (set_format_cb)
+        (void)set_format_cb(ipc_cam_ai_sd_format);
+    /* No LCD player here: drop downlink video, keep audio talk. */
+    if (set_talk_video)
+        set_talk_video(0);
+    /* Hold ReqMedia uplinks until stream_hold finishes; listening early is fine. */
+    ipc_cam_nebula_set_media_ready(0);
+}
+
 static void ipc_cam_start_nebula(void)
 {
     nebula_protocol_t *nebula = NULL;
+
+    if (s_nebula != NULL) {
+        return;
+    }
 
     ipc_cam_ensure_wifi_for_nebula();
     (void)ipc_cam_wait_network_ready(30);
@@ -294,23 +350,7 @@ static void ipc_cam_start_nebula(void)
 #endif
         return;
     }
-    /* Headless IPC has no LCD player. Drop Nebula VideoPushDown/Up; keep audio talk. */
-    {
-        typedef void (*nebula_talk_video_en_fn)(int enable);
-        nebula_talk_video_en_fn set_en = NULL;
-#if IPC_CAM_NEBULA_STATIC
-        extern void nebula_talk_video_decode_set_enabled(int enable);
-        set_en = nebula_talk_video_decode_set_enabled;
-#else
-        set_en = (nebula_talk_video_en_fn)dlsym(s_nebula_dl, "nebula_talk_video_decode_set_enabled");
-#endif
-        if (set_en) {
-            set_en(0);
-            log_info("nebula downlink video ignored");
-        } else {
-            log_warn("nebula_talk_video_decode_set_enabled missing; downlink video still parsed");
-        }
-    }
+    ipc_cam_nebula_setup();
     if (nebula->http) {
         if (nebula->http->init)
             nebula->http->init();
@@ -325,14 +365,66 @@ static void ipc_cam_start_nebula(void)
     }
     s_nebula = nebula;
     app_main_register_nebula(nebula);
-    log_info("nebula started (http+network)");
+    log_info("nebula started (http+network, media gated)");
 }
 #endif
+
+/* AI+AENC open can be slow; overlap with camera stream_hold on a fat stack. */
+static int s_audio_warm_ret = -1;
+
+static void *ipc_cam_audio_warm_worker(void *arg)
+{
+    multimedia_t *mm = (multimedia_t *)arg;
+    long long t0 = system_get_sys_run_time64();
+
+    s_audio_warm_ret = -1;
+    if (mm && mm->audio && mm->audio->stream_enable)
+        s_audio_warm_ret = mm->audio->stream_enable(0, 1);
+    else
+        s_audio_warm_ret = 0;
+
+    log_info("audio input warm done ret=%d elapsed=%lldms",
+             s_audio_warm_ret,
+             (long long)(system_get_sys_run_time64() - t0));
+    return NULL;
+}
+
+/* VI/ISP/VENC warm is the boot critical path (~25s to first frame); run it
+ * parallel with nebula listen so first preview lands ~30s after boot instead
+ * of ~55s. ReqMedia stays deferred (media gate) until hold completes. */
+static int s_cam_hold_ret = -1;
+
+static void *ipc_cam_cam_hold_worker(void *arg)
+{
+    multimedia_t *mm = (multimedia_t *)arg;
+    long long t0 = system_get_sys_run_time64();
+    int main_idx = 0;
+
+    s_cam_hold_ret = -1;
+    if (mm && mm->camera && mm->camera->stream_hold) {
+        if (mm->camera->stream_index_by_role)
+            (void)mm->camera->stream_index_by_role("main", &main_idx);
+        if (main_idx < 0)
+            main_idx = 0;
+        s_cam_hold_ret = mm->camera->stream_hold(main_idx);
+    } else {
+        s_cam_hold_ret = 0;
+    }
+    log_info("camera hold warm done ret=%d elapsed=%lldms",
+             s_cam_hold_ret,
+             (long long)(system_get_sys_run_time64() - t0));
+    return NULL;
+}
 
 static int ipc_cam_start_pipeline(void)
 {
     multimedia_t *mm = ipc_cam_get_multimedia();
     const char *video_cfg = s_config_path[0] ? s_config_path : IPC_CAM_VIDEO_CFG_PATH;
+    pthread_t audio_th;
+    pthread_attr_t audio_attr;
+    int audio_th_ok = 0;
+    int cam_th_ok = 0;
+    pthread_t cam_th;
 
     if (mm == NULL || mm->camera == NULL) {
         log_error("multimedia/camera unavailable");
@@ -341,40 +433,73 @@ static int ipc_cam_start_pipeline(void)
 
     (void)ipc_cam_storage_init();
 
-#ifdef CONFIG_APP_NEBULA
-    /* Wait for IPv4 first (DHCP often finishes during camera/audio warm). */
-    ipc_cam_ensure_wifi_for_nebula();
-    (void)ipc_cam_wait_network_ready(30);
-    ipc_cam_enable_iface_multicast("wlan0");
-#endif
+    /* Detection starts later in ipc_cam_ai_init when the phone left it on. */
+    {
+        const char *ai_cfg = "";
 
-    /* fw_video_config.json: main+sub only (no LCD preview / AI). Pass "" for
-     * ai_cfg and keep AI off so configure_streams skips ai_register_hal_config. */
-    if (mm->camera->load_config == NULL ||
-        mm->camera->load_config(video_cfg, "") != 0) {
-        log_warn("load_config(%s) failed; keep existing", video_cfg);
-    } else {
-        log_info("camera config loaded video=%s (AI off)", video_cfg);
+        if (access("/etc/config/fw_ai_config.ini", R_OK) == 0)
+            ai_cfg = "/etc/config/fw_ai_config.ini";
+        if (mm->camera->load_config == NULL ||
+            mm->camera->load_config(video_cfg, ai_cfg) != 0) {
+            log_warn("load_config(%s) failed; keep existing", video_cfg);
+        } else {
+            log_info("camera config loaded video=%s (AI off)", video_cfg);
+        }
     }
-
     if (mm->camera->set_ai_enabled)
         mm->camera->set_ai_enabled(0);
 
     ipc_cam_audio_ensure_g711a();
 
-    /* Warm main VIDEO_RECORD before first ReqMedia/RTSP client. Lazy init on
-     * first stream_reg took ~10s on mira_dev and made the first play hang/slow. */
-    if (mm->camera->stream_hold) {
-        int main_idx = 0;
-        if (mm->camera->stream_index_by_role)
-            (void)mm->camera->stream_index_by_role("main", &main_idx);
-        if (main_idx < 0)
-            main_idx = 0;
-        if (mm->camera->stream_hold(main_idx) != 0)
-            log_warn("stream_hold(main=%d) failed; first play may be slow", main_idx);
-        else
-            log_info("main stream warmed (hold=%d)", main_idx);
+    /* Overlap AI/AENC warm with VENC hold — sequential path was ~25s audio alone. */
+    if (mm->audio && mm->audio->stream_enable) {
+        pthread_attr_init(&audio_attr);
+        (void)pthread_attr_setstacksize(&audio_attr, 96 * 1024);
+        if (pthread_create(&audio_th, &audio_attr, ipc_cam_audio_warm_worker, mm) == 0) {
+            audio_th_ok = 1;
+        } else {
+            log_warn("audio warm thread create failed; warm inline");
+            (void)ipc_cam_audio_warm_worker(mm);
+        }
+        pthread_attr_destroy(&audio_attr);
     }
+
+    /* VI/ISP/VENC hold on its own thread (128KB: VI/ISP ioctls run deep; do
+     * not use the thread_create default here). Started BEFORE nebula so the
+     * ~25s warm overlaps wifi/nebula listen instead of following it. */
+    {
+        pthread_attr_t cam_attr;
+        if (pthread_attr_init(&cam_attr) == 0 &&
+            pthread_attr_setstacksize(&cam_attr, SYSTEM_STACK_SIZE(64 * 1024, 256 * 1024)) == 0 &&
+            pthread_create(&cam_th, &cam_attr, ipc_cam_cam_hold_worker, mm) == 0) {
+            cam_th_ok = 1;
+        } else {
+            log_warn("camera hold thread create failed; warm inline");
+            (void)ipc_cam_cam_hold_worker(mm);
+        }
+        pthread_attr_destroy(&cam_attr);
+    }
+
+#ifdef CONFIG_APP_NEBULA
+    /*
+     * Listen/FIND as soon as IPv4 is up. Previously nebula started only after
+     * camera+audio warm (~80s) so PC discover sat until ~1m50s+. ReqMedia while
+     * VENC still warming retries via net_th stream_reg; do not block listen.
+     */
+    ipc_cam_ai_init();
+    ipc_cam_start_nebula();
+#endif
+
+    if (cam_th_ok)
+        (void)pthread_join(cam_th, NULL);
+    if (s_cam_hold_ret != 0)
+        log_warn("camera stream_hold warm failed; first play may be slow");
+
+#ifdef CONFIG_APP_NEBULA
+    /* Allow deferred ReqMedia uplinks now that VENC/broadcast exist. */
+    if (s_nebula != NULL)
+        ipc_cam_nebula_set_media_ready(1);
+#endif
 
     /* Record only when TF/SD is mounted and writable; RTSP + nebula always run. */
     if (ipc_cam_storage_is_ready()) {
@@ -384,13 +509,10 @@ static int ipc_cam_start_pipeline(void)
         log_info("no SD/TF card; skip local recording");
     }
 
-    /* Warm AI+AENC on appMain (large stack) before RTSP. Early RTSP before
-     * audio warm broke connect: PLAY/DESCRIBE hit cold audio on RtspLisRev. */
-    if (mm->audio && mm->audio->stream_enable) {
-        if (mm->audio->stream_enable(0, 1) != 0)
+    if (audio_th_ok) {
+        (void)pthread_join(audio_th, NULL);
+        if (s_audio_warm_ret != 0)
             log_warn("audio stream_enable(0) warm failed; first play may open HAL late");
-        else
-            log_info("audio input warmed (stream 0)");
     }
 
     if (ipc_cam_rtsp_start() != 0) {
@@ -398,9 +520,6 @@ static int ipc_cam_start_pipeline(void)
         return -1;
     }
 
-#ifdef CONFIG_APP_NEBULA
-    ipc_cam_start_nebula();
-#endif
     return 0;
 }
 
@@ -418,6 +537,13 @@ MODULE_EXPORT int module_init(const char *config_path)
 MODULE_EXPORT int module_start(void)
 {
     log_info("module_start: capture+RTSP(+nebula); record if SD present");
+#if defined(IPC_CAM_TIMEZONE)
+    /* OSD and file names use localtime_r; phone and NTP set UTC. */
+    if (setenv("TZ", IPC_CAM_TIMEZONE, 1) != 0)
+        log_warn("set TZ=%s failed", IPC_CAM_TIMEZONE);
+    else
+        tzset();
+#endif
     if (ipc_cam_start_pipeline() != 0) {
         log_error("pipeline start failed");
         return -1;

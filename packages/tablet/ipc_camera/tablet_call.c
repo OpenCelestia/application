@@ -1,8 +1,7 @@
 /*
  * App-local call entry implementation (no src include wrapper).
  *
- * Nova screen camera, "ambient standby + tap-to-reveal" UI (see
- * docs/design/nova/anypi_nova_screencam_ui.md):
+ * Nova screen camera, "ambient standby + tap-to-reveal" UI:
  *  - IDLE: full-screen background carousel (digital clock page, analog clock
  *          page, photo-album slideshow page), swipe left/right to switch;
  *          pipeline keeps only Nebula discovery.
@@ -39,15 +38,13 @@
 #include <time.h>
 #include <unistd.h>
 
-int media_player_set_video_show_callback(int play_handle, media_player_video_show_callback_t callback, void *user);
-
 #ifdef CONFIG_APP_TABLET_CAMERA
 #include "tablet_video_ctrl.h"
 #endif
 
 #ifdef CONFIG_APP_TABLET_IPC_CAMERA
 
-/* ---- theme (docs/design/nova/anypi_nova_screencam_ui.md §7) ---- */
+/* ---- theme ---- */
 #define IPC_COLOR_BG        0x0B0E14
 #define IPC_COLOR_TEXT      0xF4F7FB
 #define IPC_COLOR_TEXT_DIM  0xC5D0DC
@@ -67,6 +64,9 @@ int media_player_set_video_show_callback(int play_handle, media_player_video_sho
 #define IPC_DOTS_Y_OFF      (-GUI_SCALE_VER(14))
 #define IPC_DOT_SIZE        GUI_SCALE(10)
 #define IPC_DOTS_GAP        GUI_SCALE(12)
+
+#define IPC_MUTE_BTN_SIZE   GUI_SCALE(56)
+#define IPC_HANGUP_CONFIRM_MS 5000u   /* Give up 5 s after Ve=0 with no new frame */
 
 #define IPC_REVEAL_TIMEOUT_MS 3000u
 #define IPC_FADE_MS           300u
@@ -139,6 +139,10 @@ typedef struct {
     lv_obj_t *btn_accept;
     lv_obj_t *btn_reject;
     int ringing;
+    int hangup_pending;          /* 1 = Ve=0 received, awaiting hang-up confirmation */
+    uint32_t hangup_pending_ms;  /* lv_tick (ms) when the pending hang-up was armed */
+    uint32_t last_frame_ms;      /* lv_tick (ms) of the last remote frame received */
+
     /* timers */
     lv_timer_t *ui_tick_timer;   /* 500 ms: clock, call duration, bar auto-hide */
     lv_timer_t *photo_timer;     /* one-shot deferred QOI load */
@@ -156,6 +160,17 @@ typedef struct {
     lv_timer_t *call_timer;
     uint32_t call_wait_t0_ms;
     int call_wait_hint_shown;
+    /* in-call mute buttons (camera-style round icon buttons) */
+    lv_obj_t *btn_mic;
+    lv_obj_t *btn_spk;
+    lv_obj_t *mic_icon_body;
+    lv_obj_t *mic_icon_stem;
+    lv_obj_t *mic_icon_base;
+    lv_obj_t *mic_icon_slash;
+    lv_obj_t *lb_spk;
+    int mic_muted;
+    int spk_muted;
+    int spk_prev_volume;
     /* mode / state */
     ipc_mode_t mode;
     int call_on;
@@ -202,10 +217,9 @@ static void ipc_update_analog_clock(void);
 static void ipc_album_advance(void);
 static void event_handler_btn_accept(lv_event_t *e);
 static void event_handler_btn_reject(lv_event_t *e);
-/* Implemented in nebula_common.c (gateway/nebula_protocol). */
-int nebula_talk_audio_session_ensure_started(void);
-void nebula_talk_audio_session_release(void);
-void nebula_talk_video_decode_set_enabled(int enable);
+static void event_handler_btn_mic(lv_event_t *e);
+static void event_handler_btn_spk(lv_event_t *e);
+static void ipc_mute_buttons_update(void);
 
 /* ============================ pipeline (kept) ============================ */
 
@@ -334,6 +348,12 @@ static void ipc_ensure_nebula_started(void)
         if (nebula->network->start)
             nebula->network->start();
     }
+
+    /* Identify this application in discovery broadcasts so the client side
+     * can tell it apart from the headless ipc_device application.
+     * network->init() creates the lock this call takes. */
+    if (nebula_protocol_set_device_name("screen camera") != NEBULA_PROTOCOL_OK)
+        log_warn("ipc: nebula set_device_name failed, keep default (ipc_device)");
 
     s_nebula = nebula;
     app_main_register_nebula(nebula);
@@ -948,7 +968,9 @@ static void ipc_ring_show(int on)
 }
 
 /** Ve from the framework "net2ui" queue: 1 = PC requested talk (incoming),
- * 0 = peer cancelled (while ringing) or hung up (while in call). */
+ * 0 = peer cancelled (while ringing) or hung up (while in call).
+ * A PC restarting its session also sends Ve=0 then Ve=1, so the hang-up waits for
+ * IPC_HANGUP_CONFIRM_MS without a frame. */
 static void ipc_handle_incoming(int ve)
 {
     if (s_ipc_teardown || !s_ctx.window || !lv_obj_is_valid(s_ctx.window))
@@ -956,14 +978,17 @@ static void ipc_handle_incoming(int ve)
     log_info("ipc: incoming call event Ve=%d (mode=%d ringing=%d)",
              ve, (int)s_ctx.mode, s_ctx.ringing);
     if (ve) {
+        s_ctx.hangup_pending = 0;
         if (s_ctx.mode == IPC_MODE_CALL)
             return; /* Already in a call. */
         ipc_ring_show(1);
     } else {
         if (s_ctx.ringing)
             ipc_ring_show(0);
-        else if (s_ctx.mode == IPC_MODE_CALL)
-            switch_mode(IPC_MODE_IDLE); /* Peer hung up. */
+        else if (s_ctx.mode == IPC_MODE_CALL) {
+            s_ctx.hangup_pending = 1;
+            s_ctx.hangup_pending_ms = lv_tick_get();
+        }
     }
 }
 
@@ -1088,6 +1113,7 @@ static void ipc_call_video_show_cb(int play_handle, media_frame_pixel_t *frame, 
     ctx->call_src_h = src_h;
     ctx->call_src_ready_idx = ctx->call_src_write_idx;
     ctx->call_src_write_idx ^= 1;
+    ctx->last_frame_ms = lv_tick_get();
     s_call_has_frame = 1;
 #if IPC_CALL_PERF_TRACE
     {
@@ -1106,6 +1132,16 @@ static void ipc_call_timer_cb(lv_timer_t *timer)
     static unsigned s_scale_fail_cnt;
     if (!ctx || !ctx->call_on || !ctx->preview_img || !ctx->call_buf)
         return;
+    if (ctx->hangup_pending) {
+        if (ctx->last_frame_ms > ctx->hangup_pending_ms) {
+            ctx->hangup_pending = 0;
+        } else if ((uint32_t)(lv_tick_get() - ctx->hangup_pending_ms) >= IPC_HANGUP_CONFIRM_MS) {
+            ctx->hangup_pending = 0;
+            log_info("ipc: Ve=0 + media silence confirmed, hang up");
+            switch_mode(IPC_MODE_IDLE);
+            return;
+        }
+    }
     if (!s_call_has_frame) {
         if (!ctx->call_wait_hint_shown) {
             uint32_t now_ms = lv_tick_get();
@@ -1165,7 +1201,6 @@ static void ipc_call_timer_cb(lv_timer_t *timer)
     s_call_has_frame = 0;
     if (!ctx->call_connected) {
         ctx->call_connected = 1;
-        ctx->call_connect_ms = lv_tick_get();
         ipc_set_call_duration_status();
     }
     ctx->call_wait_hint_shown = 0;
@@ -1283,7 +1318,6 @@ static void call_render_stop(void)
 static void ipc_window_delete_event_cb(lv_event_t *e)
 {
     (void)e;
-    /* 先停流与回调，再关 RTSP/相机 HAL，最后清零上下文 — 与备份分支一致。 */
     s_ipc_teardown = 1;
     s_in_window_delete_cb = 1;
     log_info("[IPC-TEARDOWN] window delete: begin");
@@ -1345,16 +1379,25 @@ static void ipc_window_delete_event_cb(lv_event_t *e)
     }
     s_mm = NULL;
     memset(&s_ctx, 0, sizeof(s_ctx));
-    /* 保持 s_ipc_teardown=1 直至下次 tablet_call_create：避免 LVGL/广播晚到回调在 memset 之后
-     * 仍见 teardown=0 而访问已清零的 s_ctx 或已释放的 pipeline 相关状态（曾导致 GuiThread SIGSEGV）。 */
+
     s_in_window_delete_cb = 0;
     log_info("[IPC-TEARDOWN] window delete: done");
 }
 
+/* The talk player belongs to the framework, so it is addressed with a NULL handle. */
+static void call_set_video_cb(media_player_video_show_callback_t cb)
+{
+    if (!s_mm)
+        s_mm = (multimedia_t *)app_main_get_multimedia();
+    if (s_mm && s_mm->player && s_mm->player->set_video_show_callback)
+        (void)s_mm->player->set_video_show_callback(NULL, cb, (void *)&s_ctx);
+}
+
 static void call_stop(void)
 {
+    s_ctx.hangup_pending = 0;
 #if !IPC_CALL_DISABLE_VIDEO_DECODE
-    (void)media_player_set_video_show_callback(-1, NULL, NULL);
+    call_set_video_cb(NULL);
     call_render_stop();
 #endif
     s_call_enable = 0;
@@ -1362,6 +1405,20 @@ static void call_stop(void)
      * may keep pushing frames after a hang-up and the player would burn CPU. */
     nebula_talk_video_decode_set_enabled(0);
     ipc_sync_talk_out(0);
+    /* Mute state is global in the framework: undo it before releasing the talk HW. */
+    if (s_ctx.mic_muted) {
+        nebula_talk_audio_set_mic_mute(0);
+        s_ctx.mic_muted = 0;
+    }
+    if (s_ctx.spk_muted) {
+        if (!s_mm)
+            s_mm = (multimedia_t *)app_main_get_multimedia();
+        if (s_mm && s_mm->audio && s_mm->audio->out_set_volume)
+            (void)s_mm->audio->out_set_volume(0,
+                (s_ctx.spk_prev_volume > 0) ? s_ctx.spk_prev_volume : 80);
+        s_ctx.spk_muted = 0;
+    }
+    ipc_mute_buttons_update();
     /* Fully release talk AO/AEC so leaving IPC (or CALL→PREVIEW) returns audio
      * HW to idle; otherwise audio_algo reopen can hit leftover HAL/SDK state. */
     nebula_talk_audio_session_release();
@@ -1369,18 +1426,27 @@ static void call_stop(void)
 
 static int call_start(void)
 {
+    s_ctx.hangup_pending = 0;
     if (!ipc_call_network_ready()) {
         show_msgbox_note(lan("do not connect to server"));
         return -1;
     }
-    /* AI runs on the dedicated ai stream (fw_video_config role=ai); must be on before camera_manager_init(). */
+    /* No-op after ipc_start_services_after_ui(); do not make this the only enable: turning
+     * AI on while the camera runs rebuilds the pipeline in the middle of the call. */
     if (!s_mm)
         s_mm = (multimedia_t *)app_main_get_multimedia();
-    if (s_mm && s_mm->camera && s_mm->camera->set_ai_enabled) {
+    if (s_mm && s_mm->camera && s_mm->camera->set_ai_enabled)
         s_mm->camera->set_ai_enabled(1);
-    }
+
+    s_ctx.mic_muted = 0;
+    s_ctx.spk_muted = 0;
+    s_ctx.spk_prev_volume = -1;
+    nebula_talk_audio_set_mic_mute(0);
+    ipc_mute_buttons_update();
 
     s_call_enable = 1;
+    /* Duration counts from the answer, not from the first frame. */
+    s_ctx.call_connect_ms = lv_tick_get();
     /* (Re-)enable talk video decode: a reject disabled it; an incoming call
      * may already have the framework player open at the peer's resolution. */
     nebula_talk_video_decode_set_enabled(!IPC_CALL_DISABLE_VIDEO_DECODE);
@@ -1390,9 +1456,9 @@ static int call_start(void)
     }
     call_config_enable_nebula_main();
 #if !IPC_CALL_DISABLE_VIDEO_DECODE
-    (void)media_player_set_video_show_callback(-1, ipc_call_video_show_cb, (void *)&s_ctx);
+    call_set_video_cb(ipc_call_video_show_cb);
     if (call_render_start() != 0) {
-        (void)media_player_set_video_show_callback(-1, NULL, NULL);
+        call_set_video_cb(NULL);
         s_call_enable = 0;
         show_msgbox_note(lan("Start video device fail"));
         return -1;
@@ -1445,11 +1511,19 @@ static void ipc_apply_mode_ui(ipc_mode_t mode)
         lv_obj_add_flag(s_ctx.btn_call, LV_OBJ_FLAG_HIDDEN);
     if (s_ctx.btn_hangup)
         lv_obj_add_flag(s_ctx.btn_hangup, LV_OBJ_FLAG_HIDDEN);
+    if (s_ctx.btn_mic)
+        lv_obj_add_flag(s_ctx.btn_mic, LV_OBJ_FLAG_HIDDEN);
+    if (s_ctx.btn_spk)
+        lv_obj_add_flag(s_ctx.btn_spk, LV_OBJ_FLAG_HIDDEN);
     if (idle) {
         if (s_ctx.btn_call)
             lv_obj_clear_flag(s_ctx.btn_call, LV_OBJ_FLAG_HIDDEN);
     } else if (call) {
-        /* In-call: Hang-up only. Status bar right shows the local IP. */
+        /* In-call: Mic / Speaker / Hang-up. Status bar right shows the local IP. */
+        if (s_ctx.btn_mic)
+            lv_obj_clear_flag(s_ctx.btn_mic, LV_OBJ_FLAG_HIDDEN);
+        if (s_ctx.btn_spk)
+            lv_obj_clear_flag(s_ctx.btn_spk, LV_OBJ_FLAG_HIDDEN);
         if (s_ctx.btn_hangup)
             lv_obj_clear_flag(s_ctx.btn_hangup, LV_OBJ_FLAG_HIDDEN);
         ipc_update_ip_label();
@@ -1574,8 +1648,17 @@ static void ipc_ui_tick_timer_cb(lv_timer_t *timer)
 
 static void ipc_start_services_after_ui(void)
 {
+    /* AI must be enabled before the first camera init, which an incoming talk session can
+     * trigger at any time from now on. */
+    if (!s_mm)
+        s_mm = (multimedia_t *)app_main_get_multimedia();
+    if (s_mm && s_mm->camera && s_mm->camera->set_ai_enabled) {
+        log_info("ipc: enable AI before first camera init");
+        s_mm->camera->set_ai_enabled(1);
+    }
+
     /* Standby keeps only Nebula discovery so LAN tools can see the device.
-     * AI / RTSP / preview client start on demand in PREVIEW/CALL modes. */
+     * The camera (and AI) starts with the first talk session. */
     ipc_ensure_nebula_started();
     nebula_talk_video_decode_set_enabled(!IPC_CALL_DISABLE_VIDEO_DECODE);
     call_config_enable_nebula_main();
@@ -1615,6 +1698,148 @@ static lv_obj_t *ipc_create_button(lv_obj_t *parent, const char *text, uint32_t 
     lv_obj_set_style_text_letter_space(label, 1, 0);
     lv_obj_center(label);
     return btn;
+}
+
+/** Round icon button matching the camera app's controls (56px dark glass). */
+static lv_obj_t *ipc_create_icon_button(lv_obj_t *parent, int32_t size, lv_event_cb_t cb)
+{
+    lv_obj_t *btn = lv_button_create(parent);
+    lv_obj_remove_style_all(btn);
+    lv_obj_remove_flag(btn, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_SCROLL_CHAIN);
+    lv_obj_set_size(btn, size, size);
+    lv_obj_set_style_radius(btn, size / 2, 0);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_40, 0);
+    lv_obj_set_style_border_width(btn, 1, 0);
+    lv_obj_set_style_border_color(btn, lv_color_hex(0xffffff), 0);
+    lv_obj_set_style_border_opa(btn, LV_OPA_30, 0);
+    lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, NULL);
+    return btn;
+}
+
+/** Microphone glyph drawn with primitives (LVGL 9.3 has no mic symbol). */
+static void ipc_mic_icon_create(lv_obj_t *btn)
+{
+    if (!btn)
+        return;
+
+    lv_obj_t *body = lv_obj_create(btn);
+    lv_obj_remove_style_all(body);
+    lv_obj_clear_flag(body, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(body, GUI_SCALE(12), GUI_SCALE_VER(20));
+    lv_obj_set_style_radius(body, GUI_SCALE(6), 0);
+    lv_obj_set_style_bg_color(body, lv_color_hex(0xffffff), 0);
+    lv_obj_set_style_bg_opa(body, LV_OPA_COVER, 0);
+    lv_obj_align(body, LV_ALIGN_CENTER, 0, -GUI_SCALE_VER(5));
+
+    lv_obj_t *stem = lv_obj_create(btn);
+    lv_obj_remove_style_all(stem);
+    lv_obj_clear_flag(stem, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(stem, GUI_SCALE(2), GUI_SCALE_VER(6));
+    lv_obj_set_style_bg_color(stem, lv_color_hex(0xffffff), 0);
+    lv_obj_set_style_bg_opa(stem, LV_OPA_COVER, 0);
+    lv_obj_align(stem, LV_ALIGN_CENTER, 0, GUI_SCALE_VER(9));
+
+    lv_obj_t *base = lv_obj_create(btn);
+    lv_obj_remove_style_all(base);
+    lv_obj_clear_flag(base, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(base, GUI_SCALE(14), GUI_SCALE_VER(2));
+    lv_obj_set_style_bg_color(base, lv_color_hex(0xffffff), 0);
+    lv_obj_set_style_bg_opa(base, LV_OPA_COVER, 0);
+    lv_obj_align(base, LV_ALIGN_CENTER, 0, GUI_SCALE_VER(14));
+
+    /* Muted marker: red diagonal slash. The line keeps a pointer to the
+     * points array, so it must outlive the object. */
+    static lv_point_precise_t slash_pts[2];
+    slash_pts[0].x = GUI_SCALE(5);
+    slash_pts[0].y = GUI_SCALE_VER(29);
+    slash_pts[1].x = GUI_SCALE(29);
+    slash_pts[1].y = GUI_SCALE_VER(5);
+    lv_obj_t *slash = lv_line_create(btn);
+    lv_obj_remove_style_all(slash);
+    lv_obj_clear_flag(slash, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(slash, GUI_SCALE(34), GUI_SCALE_VER(34));
+    lv_line_set_points(slash, slash_pts, 2);
+    lv_obj_set_style_line_width(slash, GUI_SCALE(2), 0);
+    lv_obj_set_style_line_color(slash, lv_color_hex(IPC_COLOR_DANGER), 0);
+    lv_obj_set_style_line_rounded(slash, true, 0);
+    lv_obj_align(slash, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_add_flag(slash, LV_OBJ_FLAG_HIDDEN);
+
+    s_ctx.mic_icon_body = body;
+    s_ctx.mic_icon_stem = stem;
+    s_ctx.mic_icon_base = base;
+    s_ctx.mic_icon_slash = slash;
+}
+
+static void ipc_mute_buttons_update(void)
+{
+    lv_color_t mic_color = lv_color_hex(s_ctx.mic_muted ? IPC_COLOR_DANGER : 0xffffff);
+
+    if (s_ctx.mic_icon_body)
+        lv_obj_set_style_bg_color(s_ctx.mic_icon_body, mic_color, 0);
+    if (s_ctx.mic_icon_stem)
+        lv_obj_set_style_bg_color(s_ctx.mic_icon_stem, mic_color, 0);
+    if (s_ctx.mic_icon_base)
+        lv_obj_set_style_bg_color(s_ctx.mic_icon_base, mic_color, 0);
+    if (s_ctx.mic_icon_slash) {
+        if (s_ctx.mic_muted)
+            lv_obj_clear_flag(s_ctx.mic_icon_slash, LV_OBJ_FLAG_HIDDEN);
+        else
+            lv_obj_add_flag(s_ctx.mic_icon_slash, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    if (s_ctx.lb_spk) {
+        lv_label_set_text(s_ctx.lb_spk,
+                          s_ctx.spk_muted ? LV_SYMBOL_MUTE : LV_SYMBOL_VOLUME_MAX);
+        lv_obj_set_style_text_color(s_ctx.lb_spk,
+            lv_color_hex(s_ctx.spk_muted ? IPC_COLOR_DANGER : 0xffffff), 0);
+    }
+}
+
+static void event_handler_btn_mic(lv_event_t *e)
+{
+    (void)e;
+    if (s_ipc_teardown)
+        return;
+    s_ctx.mic_muted = !s_ctx.mic_muted;
+    nebula_talk_audio_set_mic_mute(s_ctx.mic_muted);
+    ipc_mute_buttons_update();
+    log_info("ipc: mic %s", s_ctx.mic_muted ? "muted" : "unmuted");
+}
+
+static void event_handler_btn_spk(lv_event_t *e)
+{
+    (void)e;
+    if (s_ipc_teardown)
+        return;
+    if (!s_mm)
+        s_mm = (multimedia_t *)app_main_get_multimedia();
+    if (!s_mm || !s_mm->audio || !s_mm->audio->out_set_volume) {
+        log_warn("ipc: speaker mute unavailable");
+        return;
+    }
+
+    if (!s_ctx.spk_muted) {
+        int vol = -1;
+        if (s_mm->audio->out_get_volume)
+            (void)s_mm->audio->out_get_volume(0, &vol);
+        s_ctx.spk_prev_volume = (vol > 0) ? vol : 80;
+        if (s_mm->audio->out_set_volume(0, 0) != 0) {
+            log_warn("ipc: speaker mute (volume=0) failed");
+            return;
+        }
+        s_ctx.spk_muted = 1;
+    } else {
+        int vol = (s_ctx.spk_prev_volume > 0) ? s_ctx.spk_prev_volume : 80;
+        if (s_mm->audio->out_set_volume(0, vol) != 0) {
+            log_warn("ipc: speaker unmute (restore %d) failed", vol);
+            return;
+        }
+        s_ctx.spk_muted = 0;
+    }
+    ipc_mute_buttons_update();
+    log_info("ipc: speaker %s", s_ctx.spk_muted ? "muted" : "unmuted");
 }
 
 static lv_obj_t *ipc_create_page(lv_obj_t *carousel)
@@ -1818,9 +2043,31 @@ static void ipc_build_op_bar(lv_obj_t *window)
     s_ctx.btn_call = ipc_create_button(s_ctx.op_bar, lan("Video call"),
                                        IPC_COLOR_PRIMARY, IPC_BTN_W, IPC_BTN_H,
                                        event_handler_btn_call);
+
+    /* CALL layout: Speaker (left) — Hang up (center) — Mic (right).
+     * Flex order is creation order; btn_call is hidden in CALL. */
+    s_ctx.btn_spk = ipc_create_icon_button(s_ctx.op_bar, IPC_MUTE_BTN_SIZE,
+                                           event_handler_btn_spk);
+    {
+        lv_font_t *sym_font = tablet_font_get_montserrat_font(GUI_SCALE(28));
+        lv_obj_t *lb = lv_label_create(s_ctx.btn_spk);
+        lv_label_set_text(lb, LV_SYMBOL_VOLUME_MAX);
+        lv_obj_set_style_text_color(lb, lv_color_hex(0xffffff), 0);
+        if (sym_font)
+            lv_obj_set_style_text_font(lb, sym_font, 0);
+        lv_obj_center(lb);
+        s_ctx.lb_spk = lb;
+    }
+
     s_ctx.btn_hangup = ipc_create_button(s_ctx.op_bar, lan("Hang up"),
                                          IPC_COLOR_DANGER, IPC_BTN_W, IPC_BTN_H,
                                          event_handler_btn_hangup);
+
+    s_ctx.btn_mic = ipc_create_icon_button(s_ctx.op_bar, IPC_MUTE_BTN_SIZE,
+                                           event_handler_btn_mic);
+    ipc_mic_icon_create(s_ctx.btn_mic);
+
+    ipc_mute_buttons_update();
 }
 
 /** Incoming-call overlay: Answer (green) / Hang-up (red) circles, always visible. */
@@ -1842,6 +2089,7 @@ static void ipc_build_ring_box(lv_obj_t *window)
      * grows past the button edge (overflow is visible, no clipping). */
     s_ctx.ring_halo = lv_obj_create(s_ctx.btn_accept);
     lv_obj_remove_style_all(s_ctx.ring_halo);
+    lv_obj_clear_flag(s_ctx.ring_halo, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_size(s_ctx.ring_halo, IPC_RING_BTN_SIZE, IPC_RING_BTN_SIZE);
     lv_obj_align(s_ctx.ring_halo, LV_ALIGN_CENTER, 0, 0);
     lv_obj_set_style_radius(s_ctx.ring_halo, LV_RADIUS_CIRCLE, 0);

@@ -16,6 +16,7 @@
 #include <dlfcn.h>
 
 #include "cJSON.h"
+#include "config.h" /* CONFIG_APP_AIGLASS_GLASS_CAM and other package gates */
 #include "log.h"
 
 #define LOG_TAG "APP MAIN"
@@ -215,11 +216,43 @@ typedef struct so_loaded {
 
 static so_loaded_t *g_so_loaded;
 
+#if defined(CONFIG_APP_AIGLASS_GLASS_CAM) && CONFIG_APP_AIGLASS_GLASS_CAM
+/* Builtin glass_cam (so_path "builtin:glass_cam_app"): folded into the
+ * executable via libglass_cam_app.a — nothing to dlopen. Same init/start
+ * contract as a .so; handle stays NULL (never dlclosed). Gated by package
+ * config, same pattern as CONFIG_APP_WEATHER / TABLET_CAMERA / etc. */
+extern int glass_cam_module_init(const char *config_path);
+extern int glass_cam_module_start(void);
+#endif
+
 /* dlopen + module_init only; module_start runs later via app_main_start_so_modules(). */
 static void load_so_module(const app_module_item_t *mod)
 {
     if (!mod || !mod->enable || !mod->so_path || strcmp(mod->type, APP_CONFIG_MODULE_TYPE_SO) != 0)
         return;
+
+    if (strncmp(mod->so_path, "builtin:", 8) == 0) {
+#if defined(CONFIG_APP_AIGLASS_GLASS_CAM) && CONFIG_APP_AIGLASS_GLASS_CAM
+        if (strcmp(mod->so_path + 8, "glass_cam_app") == 0) {
+            so_loaded_t *node = (so_loaded_t *)calloc(1, sizeof(*node));
+            if (!node) {
+                log_error("oom tracking builtin %s", mod->so_path);
+                return;
+            }
+            node->handle = NULL;
+            node->so_path = mod->so_path;
+            node->start = glass_cam_module_start;
+            if (glass_cam_module_init(mod->config_path ? mod->config_path : "") != 0)
+                log_warn("builtin module_init failed for %s", mod->so_path);
+            node->next = g_so_loaded;
+            g_so_loaded = node;
+            return;
+        }
+#endif
+        log_warn("unsupported builtin module: %s", mod->so_path);
+        return;
+    }
+
 #ifndef KERNEL_AOS
     /* Optional SO modules (e.g. studio) may be absent on flash — skip quietly. */
     if (access(mod->so_path, F_OK) != 0) {

@@ -48,17 +48,16 @@
 
 #define INVALID_HANDLE              (-1)
 #define CONFIG_IMAGE_WIDGET         1
-#define CAMERA_AF_ROI_FRAC          (1.0f / 8.0f)
-#define CAMERA_AF_FOCUS_BOX_MS      500
-#define CAM_BOTTOM_H                GUI_SCALE_VER(88)
+#define CAM_ICON_BTN_SZ             GUI_SCALE(56)
 #define CAM_SHUTTER_SZ              GUI_SCALE(72)
 #define CAM_SHUTTER_INNER_SZ        GUI_SCALE(56)
 #define CAM_SHUTTER_BORDER          3
 #define CAM_MODE_TOGGLE_GRACE_MS    400
-#define CAM_COLOR_ACTIVE            0xffcc00
-#define CAM_COLOR_RECORD            0xff3b30
-#define CAM_COLOR_RECORDING         0x34c759
-#define CAM_COLOR_BUSY              0x8e8e93
+/* Unified tokens (design board 2026-12); values unchanged, names now platform-wide. */
+#define CAM_COLOR_ACTIVE            TABLET_UI_COLOR_ACCENT
+#define CAM_COLOR_RECORD            TABLET_UI_COLOR_DANGER
+#define CAM_COLOR_RECORDING         TABLET_UI_COLOR_OK
+#define CAM_COLOR_BUSY              TABLET_UI_COLOR_BUSY
 
 enum play_status {
     TABLET_PLAY_STATUS_UNREADY    = 0,
@@ -79,7 +78,6 @@ typedef struct {
     lv_image_dsc_t image_dsc;
     void *image_buffer;
 #endif
-    lv_obj_t *bottom_bar;
     lv_obj_t *btn_gallery;
     lv_obj_t *btn_shutter;
     lv_obj_t *shutter_disc_white;
@@ -91,8 +89,7 @@ typedef struct {
     lv_obj_t *record_dot;
     lv_obj_t *lb_record;
     lv_timer_t *timer;
-    lv_obj_t *focus_box;
-    lv_timer_t *focus_box_timer;
+    nova_af_focus_ui_t af_ui;   /* common tap-to-AF focus box (dedup 2026-12) */
     int state;
     uint32_t preview_w;
     uint32_t preview_h;
@@ -100,7 +97,7 @@ typedef struct {
     int gallery_open;
 } context_t;
 
-static int client_handle;
+static int client_handle = INVALID_HANDLE;
 static multimedia_t *g_multimedia = NULL;
 static int s_camera_af_triggered = 0;
 static pthread_mutex_t s_preview_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -118,16 +115,12 @@ static int get_stream_callback(int handle, media_frame_info_t *frame, void *user
 static int camera_stream_register(context_t *ctx, const tablet_camera_streams_t *cam_streams);
 static void camera_trigger_af_once(void);
 static void camera_focus_box_hide(context_t *ctx);
-static void camera_focus_box_timer_cb(lv_timer_t *timer);
-static void camera_show_focus_box(context_t *ctx, lv_obj_t *parent,
-                                  lv_coord_t cx, lv_coord_t cy,
-                                  lv_coord_t box_w, lv_coord_t box_h);
 static void camera_preview_click_cb(lv_event_t *e);
 static void camera_raise_chrome(context_t *ctx);
 static void refresh_shutter_discs(void);
-static void refresh_mode_label_text(void);
+static void refresh_mode_icon(void);
 static void refresh_record_status(void);
-static void camera_create_bottom_bar(context_t *ctx);
+static void camera_create_controls(context_t *ctx);
 
 /* NV12 neutral black: Y=0, UV=128 (memset entire buffer to 0 tints green). */
 static void camera_preview_fill_nv12_black(void *buf, uint32_t w, uint32_t h)
@@ -462,116 +455,34 @@ static void camera_focus_box_hide(context_t *ctx)
     if (!ctx) {
         return;
     }
-    if (ctx->focus_box_timer) {
-        lv_timer_delete(ctx->focus_box_timer);
-        ctx->focus_box_timer = NULL;
-    }
-    if (ctx->focus_box && lv_obj_is_valid(ctx->focus_box)) {
-        lv_obj_delete(ctx->focus_box);
-    }
-    ctx->focus_box = NULL;
-}
-
-static void camera_focus_box_timer_cb(lv_timer_t *timer)
-{
-    context_t *ctx = (context_t *)lv_timer_get_user_data(timer);
-
-    if (ctx) {
-        ctx->focus_box_timer = NULL;
-        if (ctx->focus_box && lv_obj_is_valid(ctx->focus_box)) {
-            lv_obj_delete(ctx->focus_box);
-        }
-        ctx->focus_box = NULL;
-    }
-    /* repeat_count=1: LVGL deletes the timer after this callback. */
+    /* Common focus-box UI (dedup: was a per-app copy of nova_af_focus_ui). */
+    nova_af_focus_ui_hide(&ctx->af_ui);
 }
 
 static void camera_raise_chrome(context_t *ctx)
 {
     if (!ctx)
         return;
-    if (ctx->bottom_bar && lv_obj_is_valid(ctx->bottom_bar))
-        lv_obj_move_foreground(ctx->bottom_bar);
+    if (ctx->btn_gallery && lv_obj_is_valid(ctx->btn_gallery))
+        lv_obj_move_foreground(ctx->btn_gallery);
+    if (ctx->btn_shutter && lv_obj_is_valid(ctx->btn_shutter))
+        lv_obj_move_foreground(ctx->btn_shutter);
+    if (ctx->btn_mode && lv_obj_is_valid(ctx->btn_mode))
+        lv_obj_move_foreground(ctx->btn_mode);
     if (ctx->record_dot && lv_obj_is_valid(ctx->record_dot))
         lv_obj_move_foreground(ctx->record_dot);
-}
-
-static void camera_show_focus_box(context_t *ctx, lv_obj_t *parent,
-                                  lv_coord_t cx, lv_coord_t cy,
-                                  lv_coord_t box_w, lv_coord_t box_h)
-{
-    lv_coord_t x;
-    lv_coord_t y;
-
-    if (!ctx || !parent) {
-        return;
-    }
-    camera_focus_box_hide(ctx);
-
-    if (box_w < 24) {
-        box_w = 24;
-    }
-    if (box_h < 24) {
-        box_h = 24;
-    }
-    x = cx - box_w / 2;
-    y = cy - box_h / 2;
-    if (x < 0) {
-        x = 0;
-    }
-    if (y < 0) {
-        y = 0;
-    }
-
-    ctx->focus_box = lv_obj_create(parent);
-    if (!ctx->focus_box) {
-        return;
-    }
-    lv_obj_remove_style_all(ctx->focus_box);
-    lv_obj_set_size(ctx->focus_box, box_w, box_h);
-    lv_obj_set_pos(ctx->focus_box, x, y);
-    lv_obj_set_style_bg_color(ctx->focus_box, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_bg_opa(ctx->focus_box, LV_OPA_20, 0);
-    lv_obj_set_style_border_width(ctx->focus_box, 2, 0);
-    lv_obj_set_style_border_color(ctx->focus_box, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_border_opa(ctx->focus_box, LV_OPA_80, 0);
-    lv_obj_set_style_radius(ctx->focus_box, 4, 0);
-    lv_obj_clear_flag(ctx->focus_box, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_move_foreground(ctx->focus_box);
-    camera_raise_chrome(ctx);
-
-    ctx->focus_box_timer = lv_timer_create(camera_focus_box_timer_cb,
-                                           CAMERA_AF_FOCUS_BOX_MS, ctx);
-    if (ctx->focus_box_timer) {
-        lv_timer_set_repeat_count(ctx->focus_box_timer, 1);
-    }
 }
 
 static void camera_preview_click_cb(lv_event_t *e)
 {
     context_t *ctx = (context_t *)lv_event_get_user_data(e);
     lv_obj_t *target;
-    lv_point_t pt;
-    lv_area_t coords;
-    lv_coord_t w;
-    lv_coord_t h;
-    lv_coord_t lx;
-    lv_coord_t ly;
-    float nx;
-    float ny;
-    media_camera_af_roi_t roi;
+    int ret;
 
     if (!ctx || ctx->state != TABLET_PLAY_STATUS_PLAYING || ctx->gallery_open) {
         return;
     }
     if (lv_event_get_code(e) != LV_EVENT_CLICKED) {
-        return;
-    }
-    if (!g_multimedia || !g_multimedia->camera || !g_multimedia->camera->trigger_af) {
-        return;
-    }
-    if (g_multimedia->camera->af_is_supported &&
-        !g_multimedia->camera->af_is_supported(0)) {
         return;
     }
 
@@ -584,45 +495,13 @@ static void camera_preview_click_cb(lv_event_t *e)
         return;
     }
 
-    lv_indev_get_point(lv_indev_active(), &pt);
-    lv_obj_get_coords(target, &coords);
-    w = coords.x2 - coords.x1 + 1;
-    h = coords.y2 - coords.y1 + 1;
-    if (w <= 0 || h <= 0) {
-        return;
-    }
-    lx = pt.x - coords.x1;
-    ly = pt.y - coords.y1;
-    if (lx < 0 || ly < 0 || lx >= w || ly >= h) {
-        return;
-    }
-
-    nx = (float)lx / (float)w;
-    ny = (float)ly / (float)h;
-    roi.nw = CAMERA_AF_ROI_FRAC;
-    roi.nh = CAMERA_AF_ROI_FRAC;
-    roi.nx = nx - roi.nw * 0.5f;
-    roi.ny = ny - roi.nh * 0.5f;
-    if (roi.nx < 0.0f) {
-        roi.nx = 0.0f;
-    }
-    if (roi.ny < 0.0f) {
-        roi.ny = 0.0f;
-    }
-    if (roi.nx + roi.nw > 1.0f) {
-        roi.nx = 1.0f - roi.nw;
-    }
-    if (roi.ny + roi.nh > 1.0f) {
-        roi.ny = 1.0f - roi.nh;
-    }
-
-    camera_show_focus_box(ctx, target, lx, ly, (lv_coord_t)(w / 8), (lv_coord_t)(h / 8));
-
-    if (g_multimedia->camera->trigger_af(0, &roi) == 0) {
-        log_info("camera: tap AF roi=(%.3f,%.3f,%.3f,%.3f)",
-                 (double)roi.nx, (double)roi.ny, (double)roi.nw, (double)roi.nh);
+    /* Common tap-to-AF path: guards + 1/8 ROI + focus box + trigger (dedup). */
+    ret = nova_af_handle_preview_tap(g_multimedia, target, &ctx->af_ui);
+    camera_raise_chrome(ctx);
+    if (ret == 0) {
+        log_info("camera: tap AF handled");
     } else {
-        log_warn("camera: tap AF trigger failed");
+        log_warn("camera: tap AF skipped or failed");
     }
 }
 
@@ -671,14 +550,18 @@ static void refresh_shutter_discs(void)
     }
 }
 
-static void refresh_mode_label_text(void)
+/* Yellow = Record, white = Photo. */
+static void refresh_mode_icon(void)
 {
     context_t *ctx = pContext;
 
     if (!ctx->lb_mode || !lv_obj_is_valid(ctx->lb_mode))
         return;
-    lv_label_set_text(ctx->lb_mode,
-                      ctx->mode == TABLET_CAM_MODE_PHOTO ? lan("Photo") : lan("Record"));
+    lv_obj_set_style_text_color(ctx->lb_mode,
+                                ctx->mode == TABLET_CAM_MODE_RECORD ?
+                                    lv_color_hex(CAM_COLOR_ACTIVE) :
+                                    lv_color_hex(0xffffff),
+                                0);
 }
 
 static void refresh_record_status(void)
@@ -737,14 +620,14 @@ static void queue_shutter_note(const char *text, uint32_t duration_ms)
 static void async_mode_ui_refresh_cb(lv_timer_t *t)
 {
     lv_timer_delete(t);
-    refresh_mode_label_text();
+    refresh_mode_icon();
     refresh_shutter_discs();
 }
 
 static void async_shutter_ui_refresh_cb(lv_timer_t *t)
 {
     lv_timer_delete(t);
-    refresh_mode_label_text();
+    refresh_mode_icon();
     refresh_shutter_discs();
     refresh_record_status();
     if (s_shutter_note[0] != '\0')
@@ -761,7 +644,7 @@ static void *shutter_worker_thread(void *arg)
     if (ctx->mode == TABLET_CAM_MODE_PHOTO) {
         int ret;
 
-        if (!tablet_album_is_ready()) {
+        if (!tablet_album_can_save()) {
             s_worker_state = 4;
         } else {
             ret = tablet_camera_take_photo(s_worker_path, sizeof(s_worker_path));
@@ -777,7 +660,7 @@ static void *shutter_worker_thread(void *arg)
     } else {
         int ret;
 
-        if (!tablet_album_is_ready()) {
+        if (!tablet_album_can_save()) {
             s_worker_state = 4;
         } else {
             ret = tablet_camera_record_start();
@@ -809,7 +692,7 @@ static void shutter_poll_cb(lv_timer_t *t)
         return;  /* saving hint shown, waiting for record_stop to complete */
 
     lv_timer_delete(t);
-    close_saving_hint();  /* dismiss "正在保存中..." before showing next message */
+    close_saving_hint();  /* dismiss the saving hint before showing the next message */
     if (s_worker_state == 2) {
         /* Recording start needs no note: the REC timer already shows it. */
         if (ctx->mode == TABLET_CAM_MODE_PHOTO)
@@ -847,6 +730,9 @@ static void defer_cb(lv_timer_t *timer)
             return;
         ctx->mode = (ctx->mode == TABLET_CAM_MODE_PHOTO) ?
                     TABLET_CAM_MODE_RECORD : TABLET_CAM_MODE_PHOTO;
+        show_toast_note(ctx->mode == TABLET_CAM_MODE_RECORD ?
+                            lan("Switch to video mode") :
+                            lan("Switch to camera mode"), 1500, 0);
         lv_timer_create(async_mode_ui_refresh_cb, 16, NULL);
         return;
     }
@@ -908,51 +794,44 @@ static void event_gallery(lv_event_t *e)
     defer_action(DEFER_GALLERY);
 }
 
-static void camera_create_bottom_bar(context_t *ctx)
+/* Icons need the Montserrat symbol font; the FreeType Chinese font has no such glyphs. */
+static void camera_create_controls(context_t *ctx)
 {
     lv_obj_t *ring;
     lv_font_t *font;
-    int col_w;
 
     if (!ctx || !ctx->window)
         return;
 
-    col_w = LV_HOR_RES / 3;
-    font = tablet_font_get_freetype_font(GUI_SCALE(28));
-    if (!font)
-        font = tablet_font_get_montserrat_font(GUI_SCALE(26));
+    font = tablet_font_get_montserrat_font(GUI_SCALE(28));
 
-    ctx->bottom_bar = lv_obj_create(ctx->window);
-    lv_obj_remove_style_all(ctx->bottom_bar);
-    lv_obj_set_size(ctx->bottom_bar, LV_HOR_RES, CAM_BOTTOM_H);
-    /* Reserve the bottom strip for the launcher home indicator. */
-    lv_obj_align(ctx->bottom_bar, LV_ALIGN_BOTTOM_MID, 0, -TABLET_HOME_BAR_H);
-    lv_obj_set_style_bg_color(ctx->bottom_bar, lv_color_hex(0x000000), 0);
-    lv_obj_set_style_bg_opa(ctx->bottom_bar, LV_OPA_70, 0);
-    lv_obj_clear_flag(ctx->bottom_bar, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_SCROLL_CHAIN);
-
-    ctx->btn_gallery = lv_button_create(ctx->bottom_bar);
+    ctx->btn_gallery = lv_button_create(ctx->window);
     lv_obj_remove_style_all(ctx->btn_gallery);
     lv_obj_remove_flag(ctx->btn_gallery, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_SCROLL_CHAIN);
-    lv_obj_set_size(ctx->btn_gallery, col_w, CAM_BOTTOM_H);
-    lv_obj_align(ctx->btn_gallery, LV_ALIGN_LEFT_MID, 0, 0);
-    lv_obj_set_style_bg_opa(ctx->btn_gallery, LV_OPA_TRANSP, 0);
+    lv_obj_set_size(ctx->btn_gallery, CAM_ICON_BTN_SZ, CAM_ICON_BTN_SZ);
+    lv_obj_align(ctx->btn_gallery, LV_ALIGN_TOP_RIGHT, -GUI_SCALE(16), GUI_SCALE_VER(24));
+    lv_obj_set_style_radius(ctx->btn_gallery, CAM_ICON_BTN_SZ / 2, 0);
+    lv_obj_set_style_bg_color(ctx->btn_gallery, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(ctx->btn_gallery, LV_OPA_40, 0);
+    lv_obj_set_style_border_width(ctx->btn_gallery, 1, 0);
+    lv_obj_set_style_border_color(ctx->btn_gallery, lv_color_hex(0xffffff), 0);
+    lv_obj_set_style_border_opa(ctx->btn_gallery, LV_OPA_30, 0);
     lv_obj_add_event_cb(ctx->btn_gallery, event_gallery, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(ctx->btn_gallery, event_gallery, LV_EVENT_LONG_PRESSED, NULL);
     {
         lv_obj_t *lb = lv_label_create(ctx->btn_gallery);
-        lv_label_set_text(lb, lan("Gallery"));
+        lv_label_set_text(lb, LV_SYMBOL_IMAGE);
         lv_obj_set_style_text_color(lb, lv_color_hex(0xffffff), 0);
         if (font)
             lv_obj_set_style_text_font(lb, font, 0);
         lv_obj_center(lb);
     }
 
-    ctx->btn_shutter = lv_button_create(ctx->bottom_bar);
+    ctx->btn_shutter = lv_button_create(ctx->window);
     lv_obj_remove_style_all(ctx->btn_shutter);
     lv_obj_remove_flag(ctx->btn_shutter, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_SCROLL_CHAIN);
-    lv_obj_set_size(ctx->btn_shutter, col_w, CAM_BOTTOM_H);
-    lv_obj_align(ctx->btn_shutter, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_set_size(ctx->btn_shutter, CAM_SHUTTER_SZ, CAM_SHUTTER_SZ);
+    lv_obj_align(ctx->btn_shutter, LV_ALIGN_RIGHT_MID, -GUI_SCALE(16), 0);
     lv_obj_set_style_bg_opa(ctx->btn_shutter, LV_OPA_TRANSP, 0);
     lv_obj_add_event_cb(ctx->btn_shutter, event_shutter, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(ctx->btn_shutter, event_shutter, LV_EVENT_LONG_PRESSED, NULL);
@@ -974,17 +853,23 @@ static void camera_create_bottom_bar(context_t *ctx)
     lv_obj_add_flag(ctx->shutter_disc_green, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(ctx->shutter_disc_gray, LV_OBJ_FLAG_HIDDEN);
 
-    ctx->btn_mode = lv_button_create(ctx->bottom_bar);
+    ctx->btn_mode = lv_button_create(ctx->window);
     lv_obj_remove_style_all(ctx->btn_mode);
     lv_obj_remove_flag(ctx->btn_mode, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_SCROLL_CHAIN);
-    lv_obj_set_size(ctx->btn_mode, col_w, CAM_BOTTOM_H);
-    lv_obj_align(ctx->btn_mode, LV_ALIGN_RIGHT_MID, 0, 0);
-    lv_obj_set_style_bg_opa(ctx->btn_mode, LV_OPA_TRANSP, 0);
+    lv_obj_set_size(ctx->btn_mode, CAM_ICON_BTN_SZ, CAM_ICON_BTN_SZ);
+    lv_obj_align(ctx->btn_mode, LV_ALIGN_BOTTOM_RIGHT,
+                 -GUI_SCALE(16), -(TABLET_HOME_BAR_H + GUI_SCALE_VER(16)));
+    lv_obj_set_style_radius(ctx->btn_mode, CAM_ICON_BTN_SZ / 2, 0);
+    lv_obj_set_style_bg_color(ctx->btn_mode, lv_color_hex(0x000000), 0);
+    lv_obj_set_style_bg_opa(ctx->btn_mode, LV_OPA_40, 0);
+    lv_obj_set_style_border_width(ctx->btn_mode, 1, 0);
+    lv_obj_set_style_border_color(ctx->btn_mode, lv_color_hex(0xffffff), 0);
+    lv_obj_set_style_border_opa(ctx->btn_mode, LV_OPA_30, 0);
     lv_obj_add_event_cb(ctx->btn_mode, event_mode_toggle, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(ctx->btn_mode, event_mode_toggle, LV_EVENT_LONG_PRESSED, NULL);
     ctx->lb_mode = lv_label_create(ctx->btn_mode);
-    lv_label_set_text(ctx->lb_mode, lan("Photo"));
-    lv_obj_set_style_text_color(ctx->lb_mode, lv_color_hex(CAM_COLOR_ACTIVE), 0);
+    lv_label_set_text(ctx->lb_mode, LV_SYMBOL_VIDEO);
+    lv_obj_set_style_text_color(ctx->lb_mode, lv_color_hex(0xffffff), 0);
     if (font)
         lv_obj_set_style_text_font(ctx->lb_mode, font, 0);
     lv_obj_center(ctx->lb_mode);
@@ -1104,11 +989,12 @@ lv_result_t tablet_camera_create(lv_obj_t * main)
     }
 #endif
 
-    lv_obj_t *top = tablet_create_top(window, lan("Camera"), event_handler_btn_back, (void *)ctx);
+    /* No title: only the home-bar back gesture is needed. */
+    lv_obj_t *top = tablet_create_top(window, "", event_handler_btn_back, (void *)ctx);
     if (NULL == top)
         goto ERROR;
 
-    camera_create_bottom_bar(ctx);
+    camera_create_controls(ctx);
     camera_raise_chrome(ctx);
 
     ctx->state = TABLET_PLAY_STATUS_PLAYING;

@@ -16,7 +16,7 @@ SOC_PLATFORM_BUILD_DIR := $(_CELESTIA_ROOT)/out/$(PRODUCT_NAME)/build/$(REL_SOC_
 endif
 ROOTFS_DIR ?= $(SOC_PLATFORM_BUILD_DIR)/rootfs
 
-# main.c 已废弃（�?main 入口）；主程序仅�?application/app_main 产出
+# main.c is unused. The main program is built only by application/app_main.
 SOURCES =
 TARGET = ipc_main
 OBJS := $(patsubst %.c,$(BUILD_DIR)/%.o,$(SOURCES))
@@ -59,7 +59,6 @@ LDFLAGS = -Xlinker "-(" $(LIBS) -Xlinker "-)" -static-libgcc -lc -lstdc++
 BIN_DIR := $(BUILD_APPLICATION_DIR)/bin
 
 INCLUDE += -I$(APPLICATION_INSTALL_DIR)/include
-INCLUDE += -I$(SOC_PLATFORM_INSTALL_DIR)/include
 INCLUDE += -I$(HARDWARE_INSTALL_DIR)/include
 INCLUDE += -I$(FRAMEWORK_INSTALL_DIR)/include/services/multimedia
 INCLUDE += -I$(FRAMEWORK_INSTALL_DIR)/include/services/network
@@ -77,7 +76,7 @@ $(shell mkdir -p $(BIN_DIR))
 
 .PHONY: all clean tablet_dep tablet_build skip_main_build
 
-# 主程序唯一入口�?application/app_main/main.c；本目录不再产出主可执行体（Phase 3 收尾）�?all: skip_main_build
+# The only main entry is application/app_main/main.c. This directory no longer builds a main executable.
 skip_main_build:
 	@echo "Main executable is from application/app_main only; tests do not build ipc_main."
 

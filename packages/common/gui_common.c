@@ -143,8 +143,6 @@ static struct lan_info_t g_chinese[] =
     {"Camera", "相机"},
     {"Music", "音乐"},
     {"Video", "视频"},
-    {"Clock", "时钟"},
-    {"File Manager", "文件管理"},
     {"Settings", "设置"},
     {"System Information", "系统信息"},
     {"Volc Engine", "火山引擎"},

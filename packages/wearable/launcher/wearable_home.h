@@ -28,6 +28,9 @@ int wearable_home_create(lv_obj_t *parent,
 /** Gesture handler for watch launcher (swipe/tap). */
 int wearable_home_on_gesture(gui_shell_gesture_t gesture);
 
+/** Open the pull-down task bar (called by wearable_input on SWIPE_DOWN). */
+void wearable_home_on_pull_down(void);
+
 /** Root object used for input capture (same as parent passed to create). */
 lv_obj_t *wearable_home_get_root(void);
 

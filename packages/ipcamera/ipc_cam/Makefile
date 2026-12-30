@@ -22,13 +22,29 @@ CSRCS := \
 	$(MODULE_ROOT)/ipc_cam_app.c \
 	$(MODULE_ROOT)/ipc_cam_rtsp.c \
 	$(MODULE_ROOT)/ipc_cam_record.c \
-	$(MODULE_ROOT)/ipc_cam_storage.c
+	$(MODULE_ROOT)/ipc_cam_storage.c \
+	$(MODULE_ROOT)/ipc_cam_ai.c
 
 ifeq ($(CONFIG_APP_NEBULA),y)
 CSRCS += $(MODULE_ROOT)/ipc_cam_nebula_stubs.c
 ifeq ($(BUILD_SHARED),n)
 CFLAGS += -DIPC_CAM_NEBULA_STATIC=1
 endif
+endif
+
+# Product settings from config.mk. Unset keeps the "Ipcam" folder, the rest of
+# the card and the system time zone.
+ifneq ($(CONFIG_APP_RECORD_DIR),)
+CFLAGS += -DIPC_CAM_RECORD_SUBDIR=\"$(strip $(CONFIG_APP_RECORD_DIR))\"
+endif
+ifneq ($(CONFIG_APP_RECORD_NAME),)
+CFLAGS += -DIPC_CAM_RECORD_NAME=\"$(strip $(CONFIG_APP_RECORD_NAME))\"
+endif
+ifeq ($(CONFIG_APP_IPCAMERA_CARD_PURGE),y)
+CFLAGS += -DIPC_CAM_CARD_PURGE
+endif
+ifneq ($(CONFIG_APP_IPCAMERA_TIMEZONE),)
+CFLAGS += -DIPC_CAM_TIMEZONE=\"$(strip $(CONFIG_APP_IPCAMERA_TIMEZONE))\"
 endif
 
 OBJS := $(patsubst %.c,$(OBJ_DIR)/%.o,$(notdir $(CSRCS)))

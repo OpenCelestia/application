@@ -47,6 +47,74 @@ extern int hal_ipu_force_close(void);
 #define APP_MAIN_LOG_LEVEL_NORMAL 4
 static notification_t *s_app_main_notification;
 
+/*
+ * Photo-latency: wire the two ini log knobs early (before any camera/VI/VPSS
+ * chatter), replacing the hardcoded levels below.
+ *
+ * Root cause measured on device (see doc/photo_timing_analysis.html): every
+ * log line is a synchronous printf on the 115200 serial console. The first
+ * photo command's critical path emitted ~10KB of logs (framework INFO lines,
+ * [CAM_TRACE], ISP conf dumps, VI/VPSS library traces), which at 11.5KB/s
+ * blocks the pipeline for 0.7-0.9s -- the repeated "334ms gap between two
+ * adjacent log lines" signature. The ini already defines the intent:
+ *   app_log    = 0:error 1:warn 2:info 3:debug   (application log level)
+ *   middle_log = 0:reserved 1:error ... 6:debug  (AK platform library level)
+ * but nothing consumed app_log/middle_log=0 before. With the shipped values
+ * (app_log=0, middle_log=0) the photo path now runs silent: application logs
+ * only errors, library logs only warnings. Flip to app_log=2/middle_log=4
+ * in /etc/config/app_main_config.ini to get the old verbose traces back.
+ *
+ * Defaults when the file/keys are absent: same as shipped (quiet production).
+ */
+static void app_main_apply_log_levels_from_ini(void)
+{
+    const char *ini_path = "/etc/config/app_main_config.ini";
+    int app_log = 0;      /* 0:error per ini comment */
+    int middle_log = 0;   /* 0:reserved -> warning below */
+    char line[160];
+    FILE *f;
+
+    f = fopen(ini_path, "r");
+    if (f != NULL) {
+        int in_common = 0;
+        int v;
+
+        while (fgets(line, sizeof(line), f) != NULL) {
+            char *comment = strchr(line, ';');
+            if (comment)
+                *comment = '\0';
+            comment = strchr(line, '#');
+            if (comment)
+                *comment = '\0';
+            if (line[0] == '[') {
+                in_common = (strncmp(line, "[Common]", 8) == 0);
+                continue;
+            }
+            if (!in_common)
+                continue;
+            /* sscanf requires "key=" so app_log will not match app_log_save */
+            if (sscanf(line, " middle_log = %d", &v) == 1)
+                middle_log = v;
+            else if (sscanf(line, " app_log = %d", &v) == 1)
+                app_log = v;
+        }
+        fclose(f);
+    }
+
+    /* app_log values are the COMMON_LOG_LEVEL enum: 0=ERROR 1=WARNING 2=INFO
+     * 3=DEBUG; clamp, then apply. */
+    if (app_log < LOG_ERROR || app_log > LOG_DEBUG)
+        app_log = LOG_ERROR;
+    log_set_level(app_log);
+
+    /* middle_log values are akLOG_LEVEL_E (1=ERROR..6=DEBUG); 0 is reserved
+     * in the ini and currently shipped -- treat it as the production default
+     * WARNING(2) so library errors/warnings still surface, traces do not. */
+    if (middle_log < 1 || middle_log > 6)
+        middle_log = 2;
+    soc_platform_set_log_level(middle_log);
+}
+
 int app_main_platform_startup(void)
 {
     /* Serial markers via /dev/console: framework logs only surface after
@@ -63,10 +131,17 @@ int app_main_platform_startup(void)
      * DevLog_b.log) so log_info/log_warn lines are greppable from a remote
      * shell, not only on the serial console. Without this the save callback
      * is never installed and our diagnostics (e.g. the T-card format-thread
-     * path) are invisible over telnet/ssh. */
+     * path) are invisible over telnet/ssh.
+     * CONFIG_MEM_COMPACT (16MB): file logging stays off; /tmp/log writes keep
+     * growing the kernel heap. Logs still reach the serial console. */
+#if defined(CONFIG_MEM_COMPACT) && (CONFIG_MEM_COMPACT - 0 != 0)
+    boot_mark_early("platform: log_write skipped (MEM_COMPACT)");
+#else
     log_write_init();
     boot_mark_early("platform: log_write_init ok");
-    soc_platform_set_log_level(APP_MAIN_LOG_LEVEL_NORMAL);
+#endif
+    /* Prefer ini-driven levels when present; otherwise keep a safe default. */
+    app_main_apply_log_levels_from_ini();
     if (notification_open(&s_app_main_notification) == NOTIFICATION_OK
             && s_app_main_notification && s_app_main_notification->input) {
         s_app_main_notification->input->init();

@@ -19,10 +19,15 @@ ROOTFS_DIR ?= $(SOC_PLATFORM_BUILD_DIR)/rootfs
 
 LAUNCHER_DIR := $(MODULE_ROOT)/launcher
 GUI_COMMON_DIR := $(if $(strip $(SRC_APPLICATION_DIR)),$(SRC_APPLICATION_DIR)/packages/common,$(abspath $(MODULE_ROOT)/../common))
+# Shared form-agnostic dashcam core (record/storage/capture/rtsp + platform params).
+DASHCAM_COMMON_DIR := $(GUI_COMMON_DIR)/dashcam
 BUILD_DIR ?= $(MODULE_ROOT)/build
 LAUNCHER_OBJ_DIR := $(BUILD_DIR)/launcher_obj
 GUI_FONT_OBJ := $(LAUNCHER_OBJ_DIR)/gui_common/gui_font.o
 GUI_COMMON_OBJ := $(LAUNCHER_OBJ_DIR)/gui_common/gui_common.o
+# Launcher Wi-Fi provisioning reuses the shared camera preview pipeline
+# (gui_camera_create_ex / gui_camera_grab_nv12_frame) — same file the camera/dashcam .so link.
+GUI_CAMERA_OBJ := $(LAUNCHER_OBJ_DIR)/gui_common/gui_camera.o
 APP_SO_BUILD_DIR := $(BUILD_DIR)/app_sos
 
 ENABLED_APP_DIRS :=
@@ -35,15 +40,23 @@ ifeq ($(CONFIG_APP_WEARABLE_DASHCAM),y)
 ENABLED_APP_DIRS += $(MODULE_ROOT)/dashcam
 ENABLED_APP_IDS += dashcam
 endif
+ifeq ($(CONFIG_APP_WEARABLE_VIDEO_CALL),y)
+ENABLED_APP_DIRS += $(MODULE_ROOT)/video_call
+ENABLED_APP_IDS += video_call
+endif
 
 APP_SO_FILE_camera := libcamera_app.so
 APP_SO_FILE_dashcam := libdashcam_app.so
+APP_SO_FILE_video_call := libvideo_call_app.so
 APP_SO_TARGETS :=
 ifeq ($(CONFIG_APP_WEARABLE_CAMERA),y)
 APP_SO_TARGETS += $(APP_SO_BUILD_DIR)/camera/lib/$(APP_SO_FILE_camera)
 endif
 ifeq ($(CONFIG_APP_WEARABLE_DASHCAM),y)
 APP_SO_TARGETS += $(APP_SO_BUILD_DIR)/dashcam/lib/$(APP_SO_FILE_dashcam)
+endif
+ifeq ($(CONFIG_APP_WEARABLE_VIDEO_CALL),y)
+APP_SO_TARGETS += $(APP_SO_BUILD_DIR)/video_call/lib/$(APP_SO_FILE_video_call)
 endif
 
 # Luna-only power-key daemon (long-press shutdown); not built for Nova.
@@ -61,7 +74,7 @@ CSRCS = $(shell find $(LAUNCHER_DIR) -maxdepth 2 -name *.c)
 CXXSRCS = $(shell find $(LAUNCHER_DIR) -maxdepth 2 -name *.cpp)
 OBJS := $(patsubst $(MODULE_ROOT)/%.c,$(LAUNCHER_OBJ_DIR)/%.o,$(CSRCS))
 OBJS += $(patsubst $(MODULE_ROOT)/%.cpp,$(LAUNCHER_OBJ_DIR)/%.o,$(CXXSRCS))
-OBJS += $(GUI_FONT_OBJ) $(GUI_COMMON_OBJ)
+OBJS += $(GUI_FONT_OBJ) $(GUI_COMMON_OBJ) $(GUI_CAMERA_OBJ)
 ifeq ($(CONFIG_APP_WEARABLE_CAMERA),y)
 TFCARD_OBJ := $(LAUNCHER_OBJ_DIR)/camera/wearable_camera_tfcard.o
 OBJS += $(TFCARD_OBJ)
@@ -84,7 +97,6 @@ INCLUDE += -I$(FRAMEWORK_INSTALL_DIR)/include/services/network
 INCLUDE += -I$(FRAMEWORK_INSTALL_DIR)/include/services/device
 INCLUDE += -I$(FRAMEWORK_INSTALL_DIR)/include/services/notification
 INCLUDE += -I$(SYSTEM_CORE_INSTALL_DIR)/include
-INCLUDE += -I$(SOC_PLATFORM_INSTALL_DIR)/include
 INCLUDE += -I$(HARDWARE_INSTALL_DIR)/include
 INCLUDE += -I$(THIRD_PARTY_INSTALL_DIR)/freetype/include/freetype2
 INCLUDE += -I$(THIRD_PARTY_INSTALL_DIR)/lvgl/include
@@ -96,6 +108,8 @@ PROJECT_GEN_INCLUDE_DIR ?= $(PROJECT_DIR)/include
 INCLUDE += -I$(PROJECT_GEN_INCLUDE_DIR)
 # Prefer packages/common source headers over out/install/application/include (e.g. gui_camera.h).
 INCLUDE += -I$(GUI_COMMON_DIR)/include
+# Shared dashcam core headers (dashcam_core.h etc. live next to their sources).
+INCLUDE += -I$(DASHCAM_COMMON_DIR)
 INCLUDE += -I$(APPLICATION_INSTALL_DIR)/include
 INCLUDE += -I$(APPLICATION_INSTALL_DIR)/include/services/weather
 # application/app_main/app_main.h (used by wearable_entry.c, etc.)
@@ -140,6 +154,11 @@ CFLAGS += -DCONFIG_APP_WEARABLE_DASHCAM_AUTOSTART=1
 endif
 endif
 
+# Video call switch (kept explicit; config.h also defines it via include).
+ifeq ($(CONFIG_APP_WEARABLE_VIDEO_CALL), y)
+CFLAGS += -DCONFIG_APP_WEARABLE_VIDEO_CALL=1
+endif
+
 # luna camera sources (e.g. wearable_camera_streams.c) include config.h and use
 # CONFIG_LCD_HOR_RES/VER_RES directly. Pass them from config.mk as well so they resolve.
 ifneq ($(strip $(CONFIG_LCD_HOR_RES)),)
@@ -173,6 +192,10 @@ $(GUI_FONT_OBJ): $(GUI_COMMON_DIR)/gui_font.c $(GUI_COMMON_DIR)/include/gui_font
 $(GUI_COMMON_OBJ): $(GUI_COMMON_DIR)/gui_common.c $(GUI_COMMON_DIR)/include/gui_common.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
+
+$(GUI_CAMERA_OBJ): $(GUI_COMMON_DIR)/gui_camera.c $(GUI_COMMON_DIR)/include/gui_camera.h
+	@mkdir -p $(dir $@)
+	$(CC) -I$(GUI_COMMON_DIR)/include $(CFLAGS) -c $< -o $@
 
 ifeq ($(CONFIG_APP_WEARABLE_CAMERA),y)
 $(TFCARD_OBJ): $(MODULE_ROOT)/camera/wearable_camera_tfcard.c
@@ -233,15 +256,43 @@ ifeq ($(CONFIG_APP_WEARABLE_DASHCAM),y)
 # Resolve gateway rtsp_protocol symbols at link time; dlopen(libdashcam_app) needs
 # DT_NEEDED or relocation fails on musl/uClibc ld.
 DASHCAM_SO_LDFLAGS := -L$(FRAMEWORK_INSTALL_DIR)/lib -lrtsp_protocol -Wl,-rpath,/usr/lib
+# Form layer (UI/preview/entry) from wearable/dashcam + shared core from
+# packages/common/dashcam (platform params default to the Luna wearable values).
 WEARABLE_DASHCAM_APP_SRCS := $(wildcard $(MODULE_ROOT_NORM)/dashcam/*.c)
 WEARABLE_DASHCAM_APP_OBJS := $(patsubst $(MODULE_ROOT_NORM)/dashcam/%.c,$(APP_SO_BUILD_DIR)/dashcam/obj/%.o,$(WEARABLE_DASHCAM_APP_SRCS))
+DASHCAM_CORE_SRCS := $(wildcard $(DASHCAM_COMMON_DIR)/*.c)
+DASHCAM_CORE_OBJS := $(patsubst $(DASHCAM_COMMON_DIR)/%.c,$(APP_SO_BUILD_DIR)/dashcam/obj/core_%.o,$(DASHCAM_CORE_SRCS))
 DASHCAM_SO_EXTRA_OBJS :=
 ifeq ($(CONFIG_APP_WEARABLE_DASHCAM_PREVIEW),y)
 DASHCAM_SO_EXTRA_OBJS += $(APP_SO_BUILD_DIR)/dashcam/obj/gui_camera.o
 endif
-$(APP_SO_BUILD_DIR)/dashcam/lib/$(APP_SO_FILE_dashcam): $(WEARABLE_DASHCAM_APP_OBJS) $(APP_SO_BUILD_DIR)/dashcam/obj/gui_common.o $(APP_SO_BUILD_DIR)/dashcam/obj/gui_font.o $(DASHCAM_SO_EXTRA_OBJS)
+$(APP_SO_BUILD_DIR)/dashcam/lib/$(APP_SO_FILE_dashcam): $(WEARABLE_DASHCAM_APP_OBJS) $(DASHCAM_CORE_OBJS) $(APP_SO_BUILD_DIR)/dashcam/obj/gui_common.o $(APP_SO_BUILD_DIR)/dashcam/obj/gui_font.o $(DASHCAM_SO_EXTRA_OBJS)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) $^ -shared -fPIC -o $@ $(LDFLAGS) $(DASHCAM_SO_LDFLAGS)
+endif
+
+$(APP_SO_BUILD_DIR)/dashcam/obj/core_%.o: $(DASHCAM_COMMON_DIR)/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -fPIC -I$(DASHCAM_COMMON_DIR) -c $< -o $@
+
+$(APP_SO_BUILD_DIR)/video_call/obj/%.o: $(MODULE_ROOT_NORM)/video_call/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -fPIC -I$(GUI_COMMON_DIR)/include -I$(MODULE_ROOT_NORM)/video_call -c $< -o $@
+
+$(APP_SO_BUILD_DIR)/video_call/obj/gui_common.o: $(GUI_COMMON_DIR)/gui_common.c $(GUI_COMMON_DIR)/include/gui_common.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -fPIC -c $< -o $@
+
+$(APP_SO_BUILD_DIR)/video_call/obj/gui_font.o: $(GUI_COMMON_DIR)/gui_font.c $(GUI_COMMON_DIR)/include/gui_font.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -fPIC -c $< -o $@
+
+ifeq ($(CONFIG_APP_WEARABLE_VIDEO_CALL),y)
+WEARABLE_VIDEO_CALL_APP_SRCS := $(wildcard $(MODULE_ROOT_NORM)/video_call/*.c)
+WEARABLE_VIDEO_CALL_APP_OBJS := $(patsubst $(MODULE_ROOT_NORM)/video_call/%.c,$(APP_SO_BUILD_DIR)/video_call/obj/%.o,$(WEARABLE_VIDEO_CALL_APP_SRCS))
+$(APP_SO_BUILD_DIR)/video_call/lib/$(APP_SO_FILE_video_call): $(WEARABLE_VIDEO_CALL_APP_OBJS) $(APP_SO_BUILD_DIR)/video_call/obj/gui_common.o $(APP_SO_BUILD_DIR)/video_call/obj/gui_font.o
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) $^ -shared -fPIC -o $@ $(LDFLAGS)
 endif
 
 $(APP_SO_BUILD_DIR)/dashcam/obj/gui_camera.o: $(GUI_COMMON_DIR)/gui_camera.c $(GUI_COMMON_DIR)/include/gui_camera.h
@@ -270,6 +321,10 @@ install:
 	@if [ "$(CONFIG_APP_WEARABLE_DASHCAM)" = "y" ] && [ -f $(MODULE_ROOT)/dashcam/res/icon.png ]; then \
 		mkdir -p $(RESOURCE_INSTALL_DIR)/gui/image/apps; \
 		cp -f $(MODULE_ROOT)/dashcam/res/icon.png $(RESOURCE_INSTALL_DIR)/gui/image/apps/dashcam.png; \
+	fi
+	@if [ "$(CONFIG_APP_WEARABLE_VIDEO_CALL)" = "y" ] && [ -f $(MODULE_ROOT)/video_call/res/icon.png ]; then \
+		mkdir -p $(RESOURCE_INSTALL_DIR)/gui/image/apps; \
+		cp -f $(MODULE_ROOT)/video_call/res/icon.png $(RESOURCE_INSTALL_DIR)/gui/image/apps/video_call.png; \
 	fi
 	@# Weather icons (same assets as Nova tablet launcher) → /usr/gui/image/weather/
 	@# weather_service uses paths like "weather/0_2x.png"; gui_image_set_src resolves under RES_IMAGE_PATH.
@@ -324,6 +379,8 @@ install:
 				cp -f $(APP_SO_BUILD_DIR)/$$app_id/lib/$(APP_SO_FILE_camera) $(APPLICATION_INSTALL_DIR)/$$app_id/lib/; fi; \
 			if [ "$$app_id" = "dashcam" ] && [ -f $(APP_SO_BUILD_DIR)/$$app_id/lib/$(APP_SO_FILE_dashcam) ]; then \
 				cp -f $(APP_SO_BUILD_DIR)/$$app_id/lib/$(APP_SO_FILE_dashcam) $(APPLICATION_INSTALL_DIR)/$$app_id/lib/; fi; \
+			if [ "$$app_id" = "video_call" ] && [ -f $(APP_SO_BUILD_DIR)/$$app_id/lib/$(APP_SO_FILE_video_call) ]; then \
+				cp -f $(APP_SO_BUILD_DIR)/$$app_id/lib/$(APP_SO_FILE_video_call) $(APPLICATION_INSTALL_DIR)/$$app_id/lib/; fi; \
 			find $(APPLICATION_INSTALL_DIR)/$$app_id -type f \( -name "*.c" -o -name "*.h" \) -delete 2>/dev/null || true; \
 			rm -rf $(APPS_INSTALL_DIR)/$$app_id; \
 			mkdir -p $(APPS_INSTALL_DIR)/$$app_id; \

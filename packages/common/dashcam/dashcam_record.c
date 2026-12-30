@@ -2,12 +2,15 @@
 /*
  * Copyright (C) 2026 Guangzhou Anyka Microelectronics Co., Ltd.
  *
- * Loop recording worker for Luna dashcam.
+ * Loop recording worker for the shared dashcam core. Stream roles and the
+ * free-space floor come from dashcam_platform.h (per-form Makefile overrides);
+ * Nova records a dual-track MP4 (main + sub) for on-device playback.
  */
-#define LOG_TAG "WEARABLE_DASHCAM_RECORD"
+#define LOG_TAG "DASHCAM_RECORD"
 
 #include "dashcam_record.h"
 #include "dashcam_storage.h"
+#include "dashcam_platform.h"
 
 #include "app_main.h"
 #include "multimedia.h"
@@ -20,8 +23,6 @@
 #include <time.h>
 #include <unistd.h>
 
-#define DASHCAM_MIN_FREE_MB     300                 /* keep >1 segment worth free */
-#define DASHCAM_RECORD_ROLE     "dashcam"
 #define DASHCAM_POLL_US         (200 * 1000)
 #define DASHCAM_SEGMENT_DEFAULT_MIN  DASHCAM_SEGMENT_MIN_3
 
@@ -30,8 +31,14 @@ static volatile int s_running;
 static volatile int s_worker_started;
 
 static media_recorder_handle_t s_recorder;
-static int s_main_hold_active; /* 1 while segment gap holds main stream */
+static int s_main_hold_active; /* 1 while segment gap holds record stream */
 static int s_segment_minutes = DASHCAM_SEGMENT_DEFAULT_MIN;
+
+/* Path of the segment currently being written (no MP4 index yet — not
+ * playable). Worker writes, LVGL thread reads via the getter. */
+static char s_active_path[512];
+static int s_active_path_valid;
+static pthread_mutex_t s_active_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static int dashcam_segment_minutes_valid(int minutes)
 {
@@ -51,12 +58,14 @@ void dashcam_record_set_segment_minutes(int minutes)
                  minutes, s_segment_minutes);
         return;
     }
-    if (s_worker_started) {
-        log_warn("record: segment length change ignored while worker active");
-        return;
-    }
+    /* Live changes are allowed: the worker re-reads the segment length every
+     * poll, so a new value applies from the next segment cut. Only the
+     * recorder's set_max_duration hint (MP4 index sizing) keeps the value
+     * captured at session start — a benign mismatch. */
     s_segment_minutes = minutes;
-    log_info("record: segment length %d min (%d ms)", minutes, dashcam_record_segment_ms());
+    log_info("record: segment length %d min (%d ms)%s", minutes,
+             dashcam_record_segment_ms(),
+             s_worker_started ? " (applies from next segment)" : "");
 }
 
 int dashcam_record_get_segment_minutes(void)
@@ -124,7 +133,7 @@ static int dashcam_record_channel_group(multimedia_t *mm)
     int stream_num = 0;
     int i;
 
-    idx = find_stream_role(mm, DASHCAM_RECORD_ROLE);
+    idx = find_stream_role(mm, DASHCAM_ROLE_RECORD);
     if (idx < 0 || mm == NULL || mm->camera == NULL ||
         mm->camera->stream_get_configs == NULL)
         return 0;
@@ -140,9 +149,10 @@ static int dashcam_record_channel_group(multimedia_t *mm)
 }
 
 /*
- * Scheme A: before recorder stop/destroy unregs the main client, take a
- * lightweight stream_hold so VIDEO_RECORD mask / main VENC stay up. That avoids
- * stream_apply flipping main into VI-keepalive and batch-reconfiguring RTSP sub.
+ * Scheme A: before recorder stop/destroy unregs the record-stream client, take a
+ * lightweight stream_hold so VIDEO_RECORD mask / VENC stay up. That avoids
+ * stream_apply flipping the stream into VI-keepalive and batch-reconfiguring
+ * the other channel users (RTSP sub on Luna, preview on Nova).
  */
 static void main_stream_hold_acquire(multimedia_t *mm)
 {
@@ -152,20 +162,20 @@ static void main_stream_hold_acquire(multimedia_t *mm)
         mm->camera->stream_hold == NULL)
         return;
 
-    stream_id = find_stream_role(mm, DASHCAM_RECORD_ROLE);
+    stream_id = find_stream_role(mm, DASHCAM_ROLE_RECORD);
     if (stream_id < 0) {
-        /* Never fall back to stream 0 (main): that holds the wrong mask bit and
-         * lets dashcam drop into VI-keepalive on segment cut. */
-        log_warn("record: stream_hold skipped (role=%s not found)", DASHCAM_RECORD_ROLE);
+        /* Never fall back to stream 0 (main on Nova): that holds the wrong mask
+         * bit and lets dashcam drop into VI-keepalive on segment cut. */
+        log_warn("record: stream_hold skipped (role=%s not found)", DASHCAM_ROLE_RECORD);
         return;
     }
 
     if (mm->camera->stream_hold(stream_id) != 0) {
-        log_warn("record: stream_hold(dashcam=%d) failed", stream_id);
+        log_warn("record: stream_hold(%s=%d) failed", DASHCAM_ROLE_RECORD, stream_id);
         return;
     }
     s_main_hold_active = 1;
-    log_info("record: dashcam stream hold acquired (stream=%d, segment gap)", stream_id);
+    log_info("record: stream hold acquired (stream=%d, segment gap)", stream_id);
 }
 
 static void main_stream_hold_release(multimedia_t *mm)
@@ -176,20 +186,20 @@ static void main_stream_hold_release(multimedia_t *mm)
         return;
 
     if (mm != NULL && mm->camera != NULL && mm->camera->stream_release_hold != NULL) {
-        stream_id = find_stream_role(mm, DASHCAM_RECORD_ROLE);
+        stream_id = find_stream_role(mm, DASHCAM_ROLE_RECORD);
         if (stream_id < 0) {
             log_warn("record: stream_release_hold skipped (role=%s not found)",
-                     DASHCAM_RECORD_ROLE);
+                     DASHCAM_ROLE_RECORD);
         } else if (mm->camera->stream_release_hold(stream_id) != 0) {
-            log_warn("record: stream_release_hold(dashcam=%d) failed", stream_id);
+            log_warn("record: stream_release_hold(%s=%d) failed", DASHCAM_ROLE_RECORD, stream_id);
         } else {
-            log_info("record: dashcam stream hold released (stream=%d)", stream_id);
+            log_info("record: stream hold released (stream=%d)", stream_id);
         }
     }
     s_main_hold_active = 0;
 }
 
-/* Log main-stream encode params from the already-loaded video JSON
+/* Log record-stream encode params from the already-loaded video JSON
  * (fw_video_config.json). Do not hardcode width/fps/bitrate
  * here — HAL/VENC already use streams_cfg from that file; stream_set_enc_param is
  * currently a no-op for runtime re-open. */
@@ -201,18 +211,18 @@ static void log_main_video_from_config(multimedia_t *mm)
     if (!mm || !mm->camera || !mm->camera->stream_get_enc_param)
         return;
 
-    stream_id = find_stream_role(mm, DASHCAM_RECORD_ROLE);
+    stream_id = find_stream_role(mm, DASHCAM_ROLE_RECORD);
     if (stream_id < 0)
         stream_id = 0;
 
     memset(&param, 0, sizeof(param));
     if (mm->camera->stream_get_enc_param(stream_id, &param) != 0) {
-        log_warn("record: stream_get_enc_param(dashcam=%d) failed", stream_id);
+        log_warn("record: stream_get_enc_param(%s=%d) failed", DASHCAM_ROLE_RECORD, stream_id);
         return;
     }
 
-    log_info("record: dashcam from video cfg stream=%d %dx%d@%dfps bitrate=%d gop=%d codec=%d",
-             stream_id, param.width, param.height, param.framerate,
+    log_info("record: %s from video cfg stream=%d %dx%d@%dfps bitrate=%d gop=%d codec=%d",
+             DASHCAM_ROLE_RECORD, stream_id, param.width, param.height, param.framerate,
              param.bitrate, param.gop, (int)param.codec);
 }
 
@@ -305,23 +315,27 @@ static int segment_start(multimedia_t *mm, const char *path)
 
     if (mm->recorder->set_dynamic_param != NULL) {
         media_dynamic_param_t dyn;
-        int dashcam_idx = -1;
+        int record_idx = -1;
+        int sub_idx = -1;
 
         memset(&dyn, 0, sizeof(dyn));
         dyn.group_id = dashcam_record_channel_group(mm);
-        if (mm->camera && mm->camera->stream_index_by_role)
-            (void)mm->camera->stream_index_by_role(DASHCAM_RECORD_ROLE, &dashcam_idx);
-        dyn.video_stream_index = dashcam_idx;
+        record_idx = find_stream_role(mm, DASHCAM_ROLE_RECORD);
+        dyn.video_stream_index = record_idx;
+        /* Second H.264 track (on-device playback); NULL role = single track. */
+        if (DASHCAM_ROLE_RECORD_SUB != NULL)
+            sub_idx = find_stream_role(mm, DASHCAM_ROLE_RECORD_SUB);
+        dyn.video_stream_index_sub = sub_idx;
         dyn.video_param.bitrate = -1;
         dyn.video_param.framerate = -1;
         dyn.video_param.gop = -1;
         dyn.audio_param.bitrate = -1;
         dyn.audio_param.sample_rate = -1;
         dyn.source_id = -1;
-        dyn.video_stream_index_sub = -1;
         (void)mm->recorder->set_dynamic_param(s_recorder, &dyn);
-        log_info("record: recorder group_id=%d stream_idx=%d (role=%s)",
-                 dyn.group_id, dyn.video_stream_index, DASHCAM_RECORD_ROLE);
+        log_info("record: recorder group_id=%d stream_idx=%d (role=%s) sub_idx=%d",
+                 dyn.group_id, dyn.video_stream_index, DASHCAM_ROLE_RECORD,
+                 dyn.video_stream_index_sub);
     }
 
     ret = mm->recorder->prepare(s_recorder, NULL);
@@ -350,7 +364,7 @@ fail:
 static void segment_stop(multimedia_t *mm)
 {
     if (mm && mm->recorder && s_recorder) {
-        /* Hold main before stop so unreg does not drop mask / flip keepalive. */
+        /* Hold record stream before stop so unreg does not drop mask / flip keepalive. */
         main_stream_hold_acquire(mm);
         mm->recorder->stop(s_recorder);
         /* Keep s_recorder for next segment; destroy only on session end. */
@@ -412,14 +426,18 @@ static void *record_worker(void *arg)
         s_st_card_missing = 0;
 
         if (dashcam_storage_ensure_free(DASHCAM_MIN_FREE_MB) != 0) {
-            /* Card present but full and nothing could be freed: do NOT start a
+            /* Volume present but full and nothing could be freed: do NOT start a
              * segment (would fail or write a truncated MP4). Surface the state
-             * and retry later instead of churning the recorder. */
+             * and retry later instead of churning the recorder. Retry is ~2s:
+             * rate-limit the log (1/15 ≈ every 30s) to avoid flooding. */
+            static int s_full_log_div;
+
             main_stream_hold_release((multimedia_t *)app_main_get_multimedia());
             s_st_storage_full = 1;
             s_st_recording = 0;
-            log_warn("record: storage full, could not free %dMB; skipping segment",
-                     DASHCAM_MIN_FREE_MB);
+            if (s_full_log_div++ % 15 == 0)
+                log_warn("record: storage full, could not free %dMB; skipping segment",
+                         DASHCAM_MIN_FREE_MB);
             for (int i = 0; i < 10 && s_running; i++)
                 usleep(DASHCAM_POLL_US);
             continue;
@@ -444,15 +462,19 @@ static void *record_worker(void *arg)
         }
         /*
          * Do NOT release hold here. recorder->start() returns before the write
-         * thread's stream_reg_client(dashcam). Releasing early leaves a window
-         * with client=0 and hold=0 → mask 0x12→0x11 (main VI keepalive) and a
-         * later 0x11→0x12 VENC reopen. Keep hold for the whole session; drop it
+         * thread's stream_reg_client. Releasing early leaves a window
+         * with client=0 and hold=0 → mask flip (VI keepalive) and a
+         * later VENC reopen. Keep hold for the whole session; drop it
          * only on pause / worker exit (below).
          */
 
         seg_t0 = dashcam_monotonic_s();
         log_info("record: segment started %s", path);
         s_st_recording = 1;
+        pthread_mutex_lock(&s_active_lock);
+        snprintf(s_active_path, sizeof(s_active_path), "%s", path);
+        s_active_path_valid = 1;
+        pthread_mutex_unlock(&s_active_lock);
 
         while (s_running && !s_st_paused) {
             uint32_t now = dashcam_monotonic_s();
@@ -466,6 +488,11 @@ static void *record_worker(void *arg)
         }
 
         segment_stop(mm);
+        /* moov/index written: the file is finalized and playable now. */
+        pthread_mutex_lock(&s_active_lock);
+        s_active_path_valid = 0;
+        s_active_path[0] = '\0';
+        pthread_mutex_unlock(&s_active_lock);
         s_st_recording = 0;
         s_st_session_base_s += s_st_elapsed_s;
         s_st_session_elapsed_s = s_st_session_base_s;
@@ -474,7 +501,8 @@ static void *record_worker(void *arg)
                  path, s_st_elapsed_s, s_st_session_elapsed_s);
         s_st_elapsed_s = 0;
 
-        /* Manual pause / worker exit: drop hold so main can go keepalive or idle. */
+        /* Manual pause / worker exit: drop hold so the record stream can go
+         * keepalive or idle. */
         if (!s_running || s_st_paused)
             main_stream_hold_release(mm);
     }
@@ -577,4 +605,21 @@ void dashcam_record_get_status(dashcam_record_status_t *out)
     out->session_elapsed_s = s_st_session_elapsed_s;
     out->segment_count = s_st_segment_count;
     out->free_mb = s_st_free_mb;
+}
+
+int dashcam_record_get_active_path(char *out, size_t out_len)
+{
+    int valid;
+
+    if (!out || out_len == 0)
+        return 0;
+    out[0] = '\0';
+
+    pthread_mutex_lock(&s_active_lock);
+    valid = s_active_path_valid;
+    if (valid)
+        snprintf(out, out_len, "%s", s_active_path);
+    pthread_mutex_unlock(&s_active_lock);
+
+    return valid;
 }

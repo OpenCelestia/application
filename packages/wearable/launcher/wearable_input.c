@@ -32,6 +32,11 @@
 #define WEARABLE_SWIPE_TAP_SUPPRESS_MS 400
 /* If only ghost samples arrive after a real stroke, finalize from peak. */
 #define WEARABLE_GHOST_STUCK_MS        160
+/* Pull-down hot zone (task bar): the stroke must start at or above this Y.
+ * Includes the y<=8 ghost band: a real "pull down from the very top" stroke
+ * starts there, so its DOWN is accepted with an untrusted anchor (see
+ * s_anchor_ghost) instead of being dropped by point_ok(). */
+#define WEARABLE_PULL_ZONE_BOTTOM_PX 40
 
 typedef enum {
     WEARABLE_GESTURE_NONE = 0,
@@ -39,6 +44,7 @@ typedef enum {
     WEARABLE_GESTURE_SWIPE_LEFT,
     WEARABLE_GESTURE_SWIPE_RIGHT,
     WEARABLE_GESTURE_SWIPE_UP,
+    WEARABLE_GESTURE_SWIPE_DOWN,
 } wearable_gesture_kind_t;
 
 static lv_point_t s_press_point;
@@ -54,6 +60,11 @@ static int s_peak_mag; /* max |dx|+|dy| from a single sample (paired peaks) */
 static uint32_t s_swipe_suppress_until;
 static int s_drop_log_burst; /* rate-limit teleport drop spam */
 static uint32_t s_drop_since_tick;
+static int s_press_in_pull_zone;
+/* Non-zero when the DOWN anchor landed in the y<=8 ghost band. The anchor is
+ * kept as the stroke origin (the evdev sample chain is continuous), and a TAP
+ * that never left the band is suppressed (nothing interactive at the top). */
+static int s_anchor_ghost;
 
 static void wearable_input_attach_keypad_group(lv_obj_t *root);
 static void wearable_input_key_cb(lv_event_t *e);
@@ -92,6 +103,7 @@ static const char *wearable_input_gesture_name(wearable_gesture_kind_t kind)
     case WEARABLE_GESTURE_SWIPE_LEFT: return "SWIPE_LEFT";
     case WEARABLE_GESTURE_SWIPE_RIGHT: return "SWIPE_RIGHT";
     case WEARABLE_GESTURE_SWIPE_UP: return "SWIPE_UP";
+    case WEARABLE_GESTURE_SWIPE_DOWN: return "SWIPE_DOWN";
     default: return "NONE";
     }
 }
@@ -201,6 +213,14 @@ static void wearable_input_classify(int dx, int dy)
         s_latched = WEARABLE_GESTURE_SWIPE_UP;
         return;
     }
+    /* Downward swipe only opens the task bar when the stroke started in the
+     * top hot zone; down-swipes elsewhere stay NONE so app layouts keep working. */
+    if (s_press_in_pull_zone &&
+        ady > adx && dy > WEARABLE_SWIPE_THRESHOLD_PX) {
+        s_latched = WEARABLE_GESTURE_SWIPE_DOWN;
+        return;
+    }
+
 
     if (adx <= WEARABLE_TAP_SLOP_PX && ady <= WEARABLE_TAP_SLOP_PX)
         s_latched = WEARABLE_GESTURE_TAP;
@@ -228,17 +248,36 @@ static void wearable_input_emit_latched(void)
             wearable_home_on_gesture(GUI_SHELL_GESTURE_SWIPE_UP);
         }
         break;
-    case WEARABLE_GESTURE_SWIPE_LEFT:
-        s_horizontal_swipe = 1;
+    case WEARABLE_GESTURE_SWIPE_DOWN:
+        /* Launcher-local entry (task bar); gui_shell_gesture_t has no DOWN
+         * value, so this is dispatched to the home module directly. */
         wearable_input_mark_swipe_suppress();
-        wearable_home_on_gesture(GUI_SHELL_GESTURE_SWIPE_LEFT);
+        wearable_home_on_pull_down();
         break;
+    case WEARABLE_GESTURE_SWIPE_LEFT:
     case WEARABLE_GESTURE_SWIPE_RIGHT:
+        if (s_press_in_pull_zone) {
+            /* A flip starting in the pull zone is almost always a pull-down
+             * the panel measured sideways (top-edge x drift); swallow it
+             * instead of flipping the tileview. */
+            log_debug("gesture emit %s suppressed (pull zone)",
+                      wearable_input_gesture_name(s_latched));
+            break;
+        }
         s_horizontal_swipe = 1;
         wearable_input_mark_swipe_suppress();
-        wearable_home_on_gesture(GUI_SHELL_GESTURE_SWIPE_RIGHT);
+        wearable_home_on_gesture(s_latched == WEARABLE_GESTURE_SWIPE_LEFT
+                                     ? GUI_SHELL_GESTURE_SWIPE_LEFT
+                                     : GUI_SHELL_GESTURE_SWIPE_RIGHT);
         break;
     case WEARABLE_GESTURE_TAP:
+        if (s_anchor_ghost) {
+            /* Whole stroke stayed in the y<=8 ghost band: nothing interactive
+             * lives at the very top edge; suppress so phantom flicker taps
+             * cannot launch the centered app. */
+            log_debug("gesture emit TAP suppressed (ghost anchor)");
+            break;
+        }
         wearable_home_on_gesture(GUI_SHELL_GESTURE_TAP);
         break;
     case WEARABLE_GESTURE_NONE:
@@ -281,13 +320,14 @@ static void wearable_input_event_cb(lv_event_t *e)
     if (code == LV_EVENT_PRESSED) {
         if (s_press_valid)
             return;
-        if (!wearable_input_point_ok(&point, NULL, 0)) {
-            wearable_input_log_drop("DOWN", &point);
-            return;
-        }
+        /* Accept presses anchored in the y<=8 ghost band: a real "pull down
+         * from the very top" stroke starts there (the sample chain stays
+         * continuous, so the anchor measures the stroke correctly), while a
+         * phantom flicker tap that never leaves the band is suppressed. */
+        s_press_valid = 1;
+        s_anchor_ghost = !wearable_input_point_ok(&point, NULL, 0);
         s_press_point = point;
         s_last_good = point;
-        s_press_valid = 1;
         s_have_good = 1;
         s_horizontal_swipe = 0;
         s_swipe_up_fired = 0;
@@ -297,7 +337,9 @@ static void wearable_input_event_cb(lv_event_t *e)
         s_peak_mag = 0;
         s_drop_log_burst = 0;
         s_drop_since_tick = 0;
-        log_debug("touch DOWN xy=%d,%d", point.x, point.y);
+        s_press_in_pull_zone = (point.y <= WEARABLE_PULL_ZONE_BOTTOM_PX);
+        log_debug("touch DOWN xy=%d,%d pull_zone=%d ghost=%d",
+                  point.x, point.y, s_press_in_pull_zone, s_anchor_ghost);
         return;
     }
 
@@ -313,6 +355,31 @@ static void wearable_input_event_cb(lv_event_t *e)
             wearable_input_log_drop("PRESSING", &point);
             if (s_drop_since_tick == 0)
                 s_drop_since_tick = lv_tick_get();
+            /* Stale-anchor recovery: when drops persist past GHOST_STUCK_MS and
+             * the dropped trail has travelled away from the anchor, adopt the
+             * last dropped sample as the new anchor. The dropped trail is
+             * self-consistent (consecutive drops stay within TELEPORT_PX of
+             * each other), so this measures the real stroke instead of losing
+             * it to a phantom anchor (e.g. shade-close swipes whose DOWN was a
+             * stale sample): every sample used to drop and the stroke vanished
+             * into a phantom TAP. */
+            if ((lv_tick_get() - s_drop_since_tick) >= WEARABLE_GHOST_STUCK_MS &&
+                abs(point.x - s_press_point.x) + abs(point.y - s_press_point.y) >
+                WEARABLE_TELEPORT_PX) {
+                log_debug("touch stale-anchor re-anchor (%d,%d) -> (%d,%d)",
+                          s_press_point.x, s_press_point.y, point.x, point.y);
+                s_press_point = point;
+                s_last_good = point;
+                s_have_good = 1;
+                s_peak_dx = 0;
+                s_peak_dy = 0;
+                s_peak_mag = 0;
+                s_anchor_ghost = 0;
+                s_press_in_pull_zone = (point.y <= WEARABLE_PULL_ZONE_BOTTOM_PX);
+                s_drop_since_tick = 0;
+                s_drop_log_burst = 0;
+                return;
+            }
             /* Ghost track after a real swipe: emit from peak so nav isn't stuck
              * waiting for a RELEASED that may never come until indev timeout. */
             if ((lv_tick_get() - s_drop_since_tick) >= WEARABLE_GHOST_STUCK_MS &&
@@ -330,6 +397,11 @@ static void wearable_input_event_cb(lv_event_t *e)
             return;
         }
         s_drop_since_tick = 0;
+        /* No re-anchor on ghost-band anchors: the evdev sample chain is
+         * continuous (each sample passed the TELEPORT_PX check against
+         * last_good), so displacement from the accepted anchor measures the
+         * real stroke. Re-anchoring mid-stroke discarded the initial descent
+         * of top-edge pulls (they classified RIGHT/NONE instead of DOWN). */
         s_last_good = point;
         s_have_good = 1;
         dx = point.x - s_press_point.x;
@@ -348,26 +420,39 @@ static void wearable_input_event_cb(lv_event_t *e)
         wearable_gesture_kind_t from_peak;
         wearable_gesture_kind_t from_end;
 
-        /* Peak first: same-sample max stroke survives end flicker / ghost track. */
-        wearable_input_classify(s_peak_dx, s_peak_dy);
-        from_peak = s_latched;
-
-        if (from_peak == WEARABLE_GESTURE_SWIPE_LEFT ||
-            from_peak == WEARABLE_GESTURE_SWIPE_RIGHT ||
-            from_peak == WEARABLE_GESTURE_SWIPE_UP) {
-            from_end = WEARABLE_GESTURE_NONE;
-        } else {
+        if (s_press_in_pull_zone) {
+            /* Pull-zone strokes: classify from the NET displacement (end).
+             * The first samples near the panel's top edge carry an x glitch
+             * that poisons the single-sample peak into a phantom LEFT (seen
+             * as swallowed pulls in logs), while the end displacement is the
+             * glitch-cancelled net finger travel. Horizontal ends are still
+             * swallowed by the pull-zone rule in emit. */
             wearable_input_classify(dx, dy);
+            from_peak = WEARABLE_GESTURE_NONE;
             from_end = s_latched;
-            /* Peak already saw a drag past tap slop → never promote to TAP.
-             * That was the swipe→enter-app bug on short page flips. */
-            if (from_peak == WEARABLE_GESTURE_NONE ||
-                abs(s_peak_dx) > WEARABLE_TAP_SLOP_PX ||
-                abs(s_peak_dy) > WEARABLE_TAP_SLOP_PX) {
-                if (s_latched == WEARABLE_GESTURE_TAP)
-                    s_latched = WEARABLE_GESTURE_NONE;
+        } else {
+            /* Peak first: same-sample max stroke survives end flicker / ghost
+             * track. */
+            wearable_input_classify(s_peak_dx, s_peak_dy);
+            from_peak = s_latched;
+
+            if (from_peak == WEARABLE_GESTURE_SWIPE_LEFT ||
+                from_peak == WEARABLE_GESTURE_SWIPE_RIGHT ||
+                from_peak == WEARABLE_GESTURE_SWIPE_UP) {
+                from_end = WEARABLE_GESTURE_NONE;
+            } else {
+                wearable_input_classify(dx, dy);
+                from_end = s_latched;
+                /* Peak already saw a drag past tap slop → never promote to TAP.
+                 * That was the swipe→enter-app bug on short page flips. */
+                if (from_peak == WEARABLE_GESTURE_NONE ||
+                    abs(s_peak_dx) > WEARABLE_TAP_SLOP_PX ||
+                    abs(s_peak_dy) > WEARABLE_TAP_SLOP_PX) {
+                    if (s_latched == WEARABLE_GESTURE_TAP)
+                        s_latched = WEARABLE_GESTURE_NONE;
+                }
+                /* Still NONE after end: leave as NONE (no launch). */
             }
-            /* Still NONE after end: leave as NONE (no launch). */
         }
         log_debug("touch UP xy=%d,%d use=%d,%d d=(%d,%d) peak=(%d,%d) peak_cls=%s end_cls=%s -> %s",
                  point.x, point.y, use.x, use.y, dx, dy, s_peak_dx, s_peak_dy,
@@ -390,6 +475,7 @@ int wearable_input_had_horizontal_swipe(void)
 int wearable_input_swipe_active(void)
 {
     if (s_latched == WEARABLE_GESTURE_SWIPE_UP ||
+        s_latched == WEARABLE_GESTURE_SWIPE_DOWN ||
         s_latched == WEARABLE_GESTURE_SWIPE_LEFT ||
         s_latched == WEARABLE_GESTURE_SWIPE_RIGHT ||
         s_horizontal_swipe ||
@@ -413,6 +499,8 @@ void wearable_input_reset_gesture(void)
     s_peak_dx = 0;
     s_peak_dy = 0;
     s_peak_mag = 0;
+    s_press_in_pull_zone = 0;
+    s_anchor_ghost = 0;
     /* Keep s_swipe_suppress_until: a fresh app open after swipe-up must still
      * ignore a phantom tap from contact flicker. */
 }
@@ -435,6 +523,8 @@ void wearable_input_init(lv_obj_t *root)
     s_peak_dy = 0;
     s_peak_mag = 0;
     s_swipe_suppress_until = 0;
+    s_press_in_pull_zone = 0;
+    s_anchor_ghost = 0;
     lv_obj_add_flag(root, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(root, wearable_input_event_cb, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(root, wearable_input_event_cb, LV_EVENT_PRESSING, NULL);

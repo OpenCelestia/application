@@ -1,4 +1,9 @@
 
+# Object files from in-tree builds.
+*.o
+
+# In-tree build dir used only when BUILD_DIR is unset.
+app_main/build/
 
 # Commercial cloud SDK binaries. Not covered by Apache-2.0.
 cloud/aliyun/aliyun_sdk/lib/*.a

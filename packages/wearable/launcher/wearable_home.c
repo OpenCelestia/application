@@ -22,6 +22,8 @@
 #include "wearable_home.h"
 #include "wearable_app_registry.h"
 #include "wearable_input.h"
+#include "wearable_shade.h"
+#include "wearable_wifi_provision.h"
 #include "gui_common.h"
 #include "gui_display.h"
 #include "gui_font.h"
@@ -607,6 +609,11 @@ static int wearable_home_launch_app(unsigned int tile_index)
         return 0;
     }
 
+    /* Defensive: never leave the shade covering a freshly launched app. */
+    if (wearable_shade_is_open()) {
+        wearable_shade_close();
+    }
+
     if (tile_index == s_home.home_index) {
         return 0;
     }
@@ -723,9 +730,27 @@ int wearable_home_create(lv_obj_t *parent,
 
     wearable_home_enable_event_bubble(s_home.tileview);
 
+    /* Pull-down task bar lives on the same parent (screen); hidden until opened. */
+    if (wearable_shade_create(parent) != 0) {
+        log_warn("shade create failed (pull-down disabled)");
+    }
+
     wearable_home_show_tile(s_home.home_index);
     wearable_home_start_preload();
     return 0;
+}
+
+void wearable_home_on_pull_down(void)
+{
+    /* Pull-down opens the task bar only from the launcher face; apps and the
+     * already-open shade/provisioning pages ignore it. */
+    if (s_home.state != WEARABLE_HOME_LAUNCHER) {
+        return;
+    }
+    if (wearable_wifi_provision_is_open() || wearable_shade_is_open()) {
+        return;
+    }
+    wearable_shade_open();
 }
 
 int wearable_home_on_gesture(gui_shell_gesture_t gesture)
@@ -734,6 +759,15 @@ int wearable_home_on_gesture(gui_shell_gesture_t gesture)
 
     if (s_home.tile_count == 0) {
         return -1;
+    }
+
+    /* Provisioning / shade cover the tileview; they consume every gesture
+     * (SWIPE_UP closes them) before the launcher navigation sees it. */
+    if (wearable_wifi_provision_is_open()) {
+        return wearable_wifi_provision_on_gesture(gesture);
+    }
+    if (wearable_shade_is_open()) {
+        return wearable_shade_on_gesture(gesture);
     }
 
     prev = s_home.active_index;

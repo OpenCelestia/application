@@ -97,7 +97,6 @@ INCLUDE += -I$(FRAMEWORK_INSTALL_DIR)/include/gateway
 INCLUDE += -I$(FRAMEWORK_INSTALL_DIR)/include/runtime
 INCLUDE += -I$(SYSTEM_CORE_INSTALL_DIR)/include
 INCLUDE += -I$(FRAMEWORK_INSTALL_DIR)/include/services/multimedia
-INCLUDE += -I$(SOC_PLATFORM_INSTALL_DIR)/include
 INCLUDE += -I$(HARDWARE_INSTALL_DIR)/include
 INCLUDE += -I$(FRAMEWORK_INSTALL_DIR)/include/services/device
 INCLUDE += -I$(FRAMEWORK_INSTALL_DIR)/include/ui
@@ -124,6 +123,10 @@ INCLUDE += -I$(SRC_APPLICATION_DIR)/app_main
 INCLUDE += -I$(SRC_APPLICATION_DIR)/cloud/volc_engine/include
 
 CFLAGS += -W
+# Header deps: object rules below list only the .c file. A layout change in
+# multimedia.h otherwise leaves a stale app calling the previous vtable slot.
+CFLAGS += -MMD -MP
+CXXFLAGS += -MMD -MP
 # Per-symbol sections: required for --gc-sections in launcher to strip unused nova code.
 CFLAGS += -ffunction-sections -fdata-sections
 # Force-include the generated config.h so every nova source sees CONFIG_* macros
@@ -327,3 +330,7 @@ clean:
 	$(RM) -rf $(OBJS)
 	$(RM) -rf $(LAUNCHER_OBJ_DIR)/launcher/fonts
 	$(RM) -rf $(BUILD_DIR)
+
+# Header dependency files written by -MMD next to each object.
+-include $(wildcard $(LAUNCHER_OBJ_DIR)/*/*.d)
+-include $(wildcard $(APP_SO_BUILD_DIR)/*/obj/*.d)

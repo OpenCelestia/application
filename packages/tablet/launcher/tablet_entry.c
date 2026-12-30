@@ -156,7 +156,7 @@ void tablet_run(void)
     tablet_schedule_post_home_init();
 
 #if defined(CONFIG_APP_UVC)
-    app_uvc_init();
+    app_uvc_init((multimedia_t *)app_main_get_multimedia(), 0);
 #endif
 
     /* WiFi driver + wpa + DHCP: app_01_start.sh after GUI first frame.

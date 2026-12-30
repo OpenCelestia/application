@@ -1,0 +1,12 @@
+{
+  "app_id": "video_call",
+  "name": "视频通话(Video Call)",
+  "action": "video_call",
+  "entry_so": "lib/libvideo_call_app.so",
+  "entry_symbol": "app_entry_start_video_call",
+  "version": "1.0.0",
+  "icon_kind": "glyph",
+  "icon_color": "#FF9E6D",
+  "icon_color2": "#E8562A",
+  "icon_glyph": "video"
+}

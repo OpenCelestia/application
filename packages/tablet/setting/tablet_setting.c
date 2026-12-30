@@ -77,6 +77,7 @@ static void fill_tab_info(lv_obj_t *tab);
 static void sync_setting_tab(uint32_t new_idx);
 static uint32_t setting_qr_tab_index(void);
 #endif
+static void refresh_tab_label_colors(lv_obj_t *tab_bar, uint32_t active);
 
 static lv_obj_t *WindowSetting = NULL;
 static lv_obj_t *s_desktop_main = NULL;
@@ -176,6 +177,24 @@ void tablet_setting_hide_for_restart(void)
     }
 }
 
+/**
+ * @brief Recolor every tab label: accent yellow on the active tab, dim gray
+ *        elsewhere. Needed because LV_STATE_CHECKED only applies to the
+ *        button itself, never to its child label.
+ */
+static void refresh_tab_label_colors(lv_obj_t *tab_bar, uint32_t active)
+{
+    uint32_t cnt = lv_obj_get_child_count(tab_bar);
+    for (uint32_t i = 0; i < cnt; i++) {
+        lv_obj_t *btn = lv_obj_get_child(tab_bar, i);
+        lv_obj_t *label = btn ? lv_obj_get_child(btn, 0) : NULL;
+        if (!label)
+            continue;
+        lv_obj_set_style_text_color(label,
+                                    lv_color_hex(i == active ? SETTING_ACCENT : SETTING_TEXT_SEC), 0);
+    }
+}
+
 static lv_result_t window_setting_init(lv_obj_t *parent)
 {
     log_info("[setting] window_setting_init enter, parent=%p", (void *)parent);
@@ -227,15 +246,20 @@ static lv_result_t window_setting_init(lv_obj_t *parent)
 
     lv_obj_set_style_bg_color(tab_bar, lv_color_hex(SETTING_SIDEBAR_BG), 0);
     lv_obj_set_style_bg_opa(tab_bar, LV_OPA_COVER, 0);
-    lv_obj_set_style_pad_row(tab_bar, 6, 0);
+    /* Design grid (template s7 sidebar): pill 116x40, pitch 52, first top 58
+     * -> tab_bar pad: top/bottom 10, left/right 6 (button w 116), row gap 12,
+     * fixed button height 40. */
+    lv_obj_set_style_pad_row(tab_bar, GUI_SCALE(12), 0);
     lv_obj_set_style_pad_column(tab_bar, 0, 0);
-    lv_obj_set_style_pad_all(tab_bar, 10, 0);
+    lv_obj_set_style_pad_top(tab_bar, GUI_SCALE(10), 0);
+    lv_obj_set_style_pad_bottom(tab_bar, GUI_SCALE(10), 0);
+    lv_obj_set_style_pad_hor(tab_bar, GUI_SCALE(6), 0);
 
     lv_font_t *font = tablet_font_get_freetype_font(22);
     if (!font)
         font = tablet_font_get_freetype_font(20);
     if (!font)
-        font = tablet_font_get_freetype_font(18);
+        font = tablet_font_get_freetype_font(TABLET_UI_SIZE_TEXT_S);
     if (font)
         lv_obj_set_style_text_font(tab_bar, font, 0);
     lv_obj_set_style_text_color(tab_bar, lv_color_hex(SETTING_TEXT), 0);
@@ -341,15 +365,26 @@ static lv_result_t window_setting_init(lv_obj_t *parent)
         lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, LV_STATE_CHECKED);
         lv_obj_set_style_radius(btn, GUI_SCALE(12), 0);
         lv_obj_set_style_border_width(btn, 0, 0);
+        /* LVGL default theme draws a primary-color bottom border on checked
+         * tabview buttons (tab_btn style); kill it in every state so the
+         * unified chip shows without the legacy blue underline. */
+        lv_obj_set_style_border_width(btn, 0, LV_STATE_CHECKED);
+        lv_obj_set_style_border_width(btn, 0, LV_STATE_PRESSED);
         lv_obj_set_style_text_color(btn, lv_color_hex(SETTING_TEXT_SEC), 0);
         lv_obj_set_style_text_color(btn, lv_color_hex(SETTING_ACCENT), LV_STATE_CHECKED);
-        lv_obj_set_style_pad_all(btn, 10, 0);
+        /* Unified pill geometry: tabview sets flex_grow(1) on every tab
+         * button (lv_tabview.c) and grow overrides a fixed main-axis size —
+         * clear it first, then pin height 40. Labels stay centered (tabview
+         * default) — left alignment would clip 5-char names in 116px. */
+        lv_obj_set_flex_grow(btn, 0);
+        lv_obj_set_height(btn, GUI_SCALE(40));
+        lv_obj_set_style_pad_hor(btn, GUI_SCALE(14), 0);
+        lv_obj_set_style_pad_ver(btn, 0, 0);
         if (font)
             lv_obj_set_style_text_font(btn, font, 0);
         lv_obj_t *label = lv_obj_get_child(btn, 0);
         if (label) {
             lv_obj_set_style_text_color(label, lv_color_hex(SETTING_TEXT_SEC), 0);
-            lv_obj_set_style_text_color(label, lv_color_hex(SETTING_ACCENT), LV_STATE_CHECKED);
             if (font)
                 lv_obj_set_style_text_font(label, font, 0);
         }
@@ -363,6 +398,10 @@ static lv_result_t window_setting_init(lv_obj_t *parent)
 #endif
         s_setting_active_tab = ti;
         ensure_tab_content(tabview, ti);
+        /* LV_STATE_CHECKED lives on the button, never on the child label, so
+         * a CHECKED text style on the label never fires — recolor labels
+         * explicitly on every tab switch instead. */
+        refresh_tab_label_colors(tab_bar, ti);
     }
 
     lv_obj_update_layout(tabview);
@@ -395,8 +434,8 @@ static void fill_tab_language(lv_obj_t *tab)
     lv_obj_center(dropdown);
     lv_obj_set_style_bg_color(dropdown, lv_color_hex(SETTING_CARD_ITEM), 0);
     lv_obj_set_style_text_color(dropdown, lv_color_hex(SETTING_TEXT), 0);
-    lv_obj_set_style_border_color(dropdown, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_border_opa(dropdown, SETTING_CARD_BORDER_OPA, 0);
+    lv_obj_set_style_border_color(dropdown, lv_color_hex(SETTING_BORDER), 0);
+    lv_obj_set_style_border_opa(dropdown, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(dropdown, 1, 0);
     lv_obj_set_style_radius(dropdown, GUI_SCALE(12), 0);
     lv_obj_set_style_pad_hor(dropdown, GUI_SCALE(14), 0);
@@ -407,13 +446,11 @@ static void fill_tab_language(lv_obj_t *tab)
         lv_obj_set_style_text_font(list, tablet_font_get_freetype_font(20), 0);
         lv_obj_set_style_bg_color(list, lv_color_hex(SETTING_CARD_BG), 0);
         lv_obj_set_style_text_color(list, lv_color_hex(SETTING_TEXT), 0);
-        lv_obj_set_style_border_color(list, lv_color_hex(0xFFFFFF), 0);
-        lv_obj_set_style_border_opa(list, SETTING_CARD_BORDER_OPA, 0);
+        lv_obj_set_style_border_color(list, lv_color_hex(SETTING_BORDER), 0);
+        lv_obj_set_style_border_opa(list, LV_OPA_COVER, 0);
         lv_obj_set_style_border_width(list, 1, 0);
         lv_obj_set_style_radius(list, GUI_SCALE(12), 0);
-        lv_obj_set_style_shadow_width(list, GUI_SCALE(12), 0);
-        lv_obj_set_style_shadow_color(list, lv_color_hex(0x000000), 0);
-        lv_obj_set_style_shadow_opa(list, LV_OPA_40, 0);
+        lv_obj_set_style_shadow_width(list, 0, 0);
     }
     lv_obj_add_event_cb(dropdown, language_dropdown_event_handler, LV_EVENT_VALUE_CHANGED, NULL);
 }
@@ -595,6 +632,11 @@ static void event_handler_tab_changed(lv_event_t *e)
     if (!tabview)
         return;
     new_idx = lv_tabview_get_tab_active(tabview);
+    {
+        lv_obj_t *bar = lv_tabview_get_tab_bar(tabview);
+        if (bar)
+            refresh_tab_label_colors(bar, new_idx);
+    }
 #if CONFIG_SETTING_STORAGE
     if (!tablet_setting_storage_try_leave_to_tab(s_setting_active_tab, new_idx)) {
         lv_tabview_set_active(tabview, s_setting_active_tab, LV_ANIM_OFF);
@@ -627,6 +669,14 @@ static void event_handler_tab_btn_clicked(lv_event_t *e)
     }
 #endif
     lv_tabview_set_active(s_tabview, idx, LV_ANIM_OFF);
+    /* LVGL's internal button-click path (button_clicked_event_cb) switches
+     * tabs WITHOUT emitting VALUE_CHANGED (that is only sent on swipe
+     * navigation), so recolor here as well — see refresh_tab_label_colors. */
+    {
+        lv_obj_t *bar = lv_tabview_get_tab_bar(s_tabview);
+        if (bar)
+            refresh_tab_label_colors(bar, idx);
+    }
 #if CONFIG_NETWORK_WLAN
     sync_setting_tab(idx);
 #else

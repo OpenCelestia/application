@@ -14,8 +14,12 @@
  * see TABLET_BAT_DISCHARGE_OFFSET_MV). A fast step detector catches plug
  * events and freezes the display through the cell relaxation window (the
  * true SoC did not change), then the state-specific lookup keeps the
- * reported SoC continuous. A slow 30 s trend check covers gentle charge
- * start/stop that skips the step detector. No charger GPIO / current sense
+ * reported SoC continuous. The step detector also runs during the
+ * relaxation window, so an opposite event (unplug -> replug) re-targets the
+ * settle instead of being dropped. A slow 30 s trend check covers gentle charge
+ * start/stop that skips the step detector. FULL latches when the charging
+ * voltage sits flat on the CV plateau (charge current tapered); the charger
+ * holds the cell there until unplugged. No charger GPIO / current sense
  * exists on this board (CHRG is LED-only), so state is always inferred from
  * voltage behaviour.
  */
@@ -59,6 +63,18 @@
 #define TABLET_BAT_TREND_MV             15
 #define TABLET_BAT_TREND_WIN            30
 
+/*
+ * Full latch: on the CV plateau the charge current has tapered, so a flat
+ * line at/above this level means "practically full". Telling late CV apart
+ * from real termination needs a CHRG GPIO this board does not wire; the
+ * confirm window trades a little lateness for noise robustness. Below
+ * RECHARGE the cell is loaded again (or the charger hiccuped): back to
+ * charging and re-latch later.
+ */
+#define TABLET_BAT_FULL_PLATEAU_MV      4150
+#define TABLET_BAT_FULL_CONFIRM_S       60
+#define TABLET_BAT_FULL_RECHARGE_MV     4100
+
 /* Display ramp: converges <=1 pct/s once a steady state is latched. */
 #define TABLET_BAT_RAMP_PCT             1
 
@@ -95,6 +111,7 @@ static int s_step_win[TABLET_BAT_STEP_WIN];
 static int s_step_len;
 static int s_trend_win[TABLET_BAT_TREND_WIN];
 static int s_trend_len;
+static int s_full_hold_s;                /* consecutive seconds flat on plateau */
 
 /**********************
  *  STATIC FUNCTIONS
@@ -129,7 +146,8 @@ static int tablet_read_sysfs_capacity(void)
     return -1;
 }
 
-/* Best-effort charger state from power_supply; 1 charging, 0 not, -1 unknown. */
+/* Best-effort charger state from power_supply; 1 charging, 2 full,
+ * 0 discharging, -1 unknown. */
 static int tablet_read_sysfs_status_charging(void)
 {
     FILE *fp;
@@ -142,7 +160,9 @@ static int tablet_read_sysfs_status_charging(void)
     if (fgets(status, sizeof(status), fp) != NULL) {
         if (!strncmp(status, "Charg", 5))
             charging = 1;
-        else if (!strncmp(status, "Disc", 4) || !strncmp(status, "Full", 4))
+        else if (!strncmp(status, "Full", 4))
+            charging = 2;
+        else if (!strncmp(status, "Disc", 4))
             charging = 0;
     }
     fclose(fp);
@@ -233,6 +253,10 @@ static void tablet_enter_settling(tablet_battery_state_t target, int delta_mv)
     s_state = TABLET_BAT_STATE_SETTLING;
     s_settle_target = target;
     s_settle_left_s = TABLET_BAT_SETTLE_S;
+    /* Drop the triggering step from the fast window so it cannot re-fire
+     * while the event is still inside the 5 s span. */
+    memset(s_step_win, 0, sizeof(s_step_win));
+    s_step_len = 0;
     log_info("plug event %+dmV -> settling as %s", delta_mv,
              target == TABLET_BAT_STATE_CHARGING ? "charging" : "discharging");
 }
@@ -275,7 +299,11 @@ int tablet_battery_get_percent(void)
         sysfs_chg = tablet_read_sysfs_status_charging();
         if (sysfs_chg == 1)
             s_state = TABLET_BAT_STATE_CHARGING;
-        else if (sysfs_chg == 0 && s_state == TABLET_BAT_STATE_CHARGING)
+        else if (sysfs_chg == 2)
+            s_state = TABLET_BAT_STATE_FULL;
+        else if (sysfs_chg == 0 &&
+                 (s_state == TABLET_BAT_STATE_CHARGING ||
+                  s_state == TABLET_BAT_STATE_FULL))
             s_state = TABLET_BAT_STATE_DISCHARGING;
         s_disp_pct = sysfs_pct;
         return s_disp_pct;
@@ -301,15 +329,17 @@ int tablet_battery_get_percent(void)
     trend_delta = tablet_push_win(s_trend_win, &s_trend_len,
                                   TABLET_BAT_TREND_WIN, s_mv_ema);
 
-    /* Fast detector: a real plug/unplug moves 35+ mV inside 5 s (steady states only). */
-    if (s_state != TABLET_BAT_STATE_SETTLING &&
-        s_step_len >= TABLET_BAT_STEP_WIN && step_delta >= TABLET_BAT_STEP_MV)
+    /* Fast detector: a real plug/unplug moves 35+ mV inside 5 s. Runs in
+     * every state: an opposite step during settling is a newer plug event
+     * (quick unplug -> replug) and must re-target the settle. */
+    if (s_step_len >= TABLET_BAT_STEP_WIN && step_delta >= TABLET_BAT_STEP_MV)
         tablet_enter_settling(TABLET_BAT_STATE_CHARGING, step_delta);
     else if (s_step_len >= TABLET_BAT_STEP_WIN &&
              step_delta <= -TABLET_BAT_STEP_MV)
         tablet_enter_settling(TABLET_BAT_STATE_DISCHARGING, step_delta);
     /* Slow detector only runs in steady states (settling handles its own). */
-    else if (s_state == TABLET_BAT_STATE_CHARGING &&
+    else if ((s_state == TABLET_BAT_STATE_CHARGING ||
+              s_state == TABLET_BAT_STATE_FULL) &&
              s_trend_len >= TABLET_BAT_TREND_WIN &&
              trend_delta <= -TABLET_BAT_TREND_MV)
         tablet_enter_settling(TABLET_BAT_STATE_DISCHARGING, trend_delta);
@@ -326,15 +356,33 @@ int tablet_battery_get_percent(void)
          * relax, then re-anchor from the state-specific table below. */
         if (--s_settle_left_s <= 0) {
             s_state = s_settle_target;
-            /* The plug jump is handled: drop it from the fast window so the
-             * stale slope cannot re-trigger settling every sample. */
-            memset(s_step_win, 0, sizeof(s_step_win));
-            s_step_len = 0;
             log_info("settled -> %s",
                      s_state == TABLET_BAT_STATE_CHARGING ? "charging"
                                                           : "discharging");
         }
         return s_disp_pct;
+    }
+
+    /* Full latch: flat on the CV plateau while charging = current tapered.
+     * Drop off the plateau while full = loaded again, keep charging. */
+    if (s_state == TABLET_BAT_STATE_CHARGING &&
+        s_trend_len >= TABLET_BAT_TREND_WIN &&
+        s_mv_ema >= TABLET_BAT_FULL_PLATEAU_MV &&
+        trend_delta > -TABLET_BAT_TREND_MV &&
+        trend_delta < TABLET_BAT_TREND_MV) {
+        if (++s_full_hold_s >= TABLET_BAT_FULL_CONFIRM_S) {
+            s_full_hold_s = 0;
+            s_state = TABLET_BAT_STATE_FULL;
+            log_info("flat at %dmV for %ds -> full", s_mv_ema,
+                     TABLET_BAT_FULL_CONFIRM_S);
+        }
+    } else {
+        s_full_hold_s = 0;
+    }
+    if (s_state == TABLET_BAT_STATE_FULL &&
+        s_mv_ema < TABLET_BAT_FULL_RECHARGE_MV) {
+        s_state = TABLET_BAT_STATE_CHARGING;
+        log_info("full -> charging (dropped to %dmV)", s_mv_ema);
     }
 
     /* SoC lookup: discharge path compensates the IR drop so both states map
@@ -343,6 +391,10 @@ int tablet_battery_get_percent(void)
     if (s_state == TABLET_BAT_STATE_DISCHARGING)
         lookup_mv += TABLET_BAT_DISCHARGE_OFFSET_MV;
     target_pct = tablet_percent_from_vbat_mv(lookup_mv);
+    /* The charger holds the cell on the CV plateau: that reads as 100% for
+     * display purposes (the table alone gives ~95 at the plateau edge). */
+    if (s_state == TABLET_BAT_STATE_FULL)
+        target_pct = 100;
 
     /* Ramp governor: <=1 pct/s so convergence never looks like a jump. */
     if (s_disp_pct < 0) {
@@ -372,7 +424,8 @@ tablet_battery_state_t tablet_battery_get_state(void)
 
 int tablet_battery_is_charging(void)
 {
-    if (s_state == TABLET_BAT_STATE_CHARGING)
+    if (s_state == TABLET_BAT_STATE_CHARGING ||
+        s_state == TABLET_BAT_STATE_FULL)
         return 1;
     if (s_state == TABLET_BAT_STATE_SETTLING &&
         s_settle_target == TABLET_BAT_STATE_CHARGING)

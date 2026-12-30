@@ -13,12 +13,14 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdbool.h>
 #include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <ucontext.h>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <sys/syscall.h>   /* SYS_gettid: uclibc has no gettid() wrapper */
 #include <sys/time.h>
 #include <sys/ioctl.h>
@@ -132,6 +134,50 @@ static void crash_log_stack(unsigned long sp)
     }
 }
 
+/*
+ * [CAPTRACE] Print the /proc/self/maps entry covering the fault address, so an
+ * ACCERR fault (mapped but access denied) shows the page's rwxp permissions on
+ * the serial log without a live shell. Raw open/read/close syscalls only — no
+ * stdio buffering, no malloc — to keep the signal handler as safe as it can be.
+ */
+static void crash_log_maps_entry(unsigned long addr)
+{
+    char chunk[1024];
+    char line[320];
+    size_t fill = 0;
+    bool skip_line = false;
+    int fd = open("/proc/self/maps", O_RDONLY);
+
+    if (fd < 0)
+        return;
+
+    for (ssize_t n = read(fd, chunk, sizeof(chunk)); n > 0;
+         n = read(fd, chunk, sizeof(chunk))) {
+        for (ssize_t i = 0; i < n; i++) {
+            if (chunk[i] == '\n') {
+                if (!skip_line) {
+                    line[fill] = '\0';
+                    char *dash = strchr(line, '-');
+                    if (dash != NULL) {
+                        unsigned long start = strtoul(line, NULL, 16);
+                        unsigned long end = strtoul(dash + 1, NULL, 16);
+                        if (addr >= start && addr < end)
+                            log_error("[CRASH] maps: %s", line);
+                    }
+                }
+                fill = 0;
+                skip_line = false;
+            } else if (fill + 1 < sizeof(line)) {
+                line[fill++] = chunk[i];
+            } else {
+                /* Overlong line: drop it and resync at the next newline. */
+                skip_line = true;
+            }
+        }
+    }
+    close(fd);
+}
+
 static void crash_handler(int sig, siginfo_t *si, void *uctx)
 {
     unsigned long pc = 0, lr = 0, sp = 0, fp = 0;
@@ -204,9 +250,27 @@ static void crash_handler(int sig, siginfo_t *si, void *uctx)
                   (unsigned long)uc->uc_mcontext.arm_r10, (unsigned long)uc->uc_mcontext.arm_ip);
     }
 #endif
+#if defined(__riscv)
+#ifndef REG_A0
+#define REG_A0 10  /* musl bits/signal.h only defines REG_A0 under _GNU_SOURCE */
+#endif
+    /* Same idea on RISC-V: a0..a7 == x10..x17. For a fault inside a leaf libc
+     * call such as memcpy, a0/a1/a2 still hold dst/src/len — they tell whether
+     * the destination was a wild pointer or an in-bounds buffer overrun (and by
+     * how much), which fault_addr alone cannot distinguish. */
+    if (uc) {
+        unsigned long *gregs = uc->uc_mcontext.__gregs;
+        log_error("[CRASH] a0=0x%lx a1=0x%lx a2=0x%lx a3=0x%lx",
+                  gregs[REG_A0], gregs[REG_A0 + 1], gregs[REG_A0 + 2], gregs[REG_A0 + 3]);
+        log_error("[CRASH] a4=0x%lx a5=0x%lx a6=0x%lx a7=0x%lx",
+                  gregs[REG_A0 + 4], gregs[REG_A0 + 5], gregs[REG_A0 + 6], gregs[REG_A0 + 7]);
+    }
+#endif
     crash_log_addr("pc", pc);
     crash_log_addr("lr", lr);
     log_error("[CRASH] sp=0x%lx fp=0x%lx uctx=%p", sp, fp, uctx);
+    if (si && si->si_addr)
+        crash_log_maps_entry((unsigned long)si->si_addr);
     crash_log_stack(sp);
     /* Restore default disposition and re-raise so the usual "Segmentation fault" still prints
      * and app.sh can restart the main binary as before. */
@@ -230,27 +294,32 @@ static void install_crash_handler(void)
      * app_main_platform_startup(). Marker is printed from main() instead. */
 }
 
-/* Console marker before log subsystem is up (boot timing). One write only. */
+/* Boot timing marker before log subsystem is up. Use stdout (same as the
+ * nearby printf("[%lldms] ...") lines) — writing /dev/console or stderr makes
+ * many serial/IDE viewers paint the line red as if it were an error. */
 void boot_mark_early(const char *msg)
 {
     struct timeval tv;
-    char buf[160];
-    int n;
-    int fd;
 
     gettimeofday(&tv, NULL);
-    n = snprintf(buf, sizeof(buf),
-                 "[APP MAIN][BOOT] %ld.%03ld %s\n",
-                 (long)tv.tv_sec, (long)(tv.tv_usec / 1000), msg);
-    if (n <= 0)
-        return;
-    fd = open("/dev/console", O_WRONLY | O_NOCTTY);
-    if (fd >= 0) {
-        (void)write(fd, buf, (size_t)n);
-        close(fd);
-        return;
+    /* /dev/mira_log feeds the console ring (mira); printf covers products
+     * without the chardev (nova dashcam). */
+    {
+        char buf[160];
+        int n = snprintf(buf, sizeof(buf),
+                         "[APP MAIN][BOOT] %ld.%03ld %s\n",
+                         (long)tv.tv_sec, (long)(tv.tv_usec / 1000), msg);
+        if (n > 0) {
+            int fd = open("/dev/mira_log", O_WRONLY | O_NOCTTY);
+            if (fd >= 0) {
+                (void)write(fd, buf, (size_t)n);
+                close(fd);
+            } else {
+                printf("%s", buf);
+                fflush(stdout);
+            }
+        }
     }
-    (void)write(STDERR_FILENO, buf, (size_t)n);
 }
 
 #if defined(KERNEL_AOS)
@@ -275,21 +344,26 @@ static int app_main_entry(int argc, char **argv)
 {
     long long start_time = system_get_sys_run_time64();
 
+    printf("[%lldms] main: enter\n", start_time);
+
     runtime_bootstrap_t *runtime;
     runtime_bootstrap_open(&runtime);
     if (runtime) {
         runtime->load_config(NULL);
         app_main_register_runtime(runtime);
     }
+    printf("[%lldms] main: runtime bootstrap done\n", system_get_sys_run_time64());
 
     app_main_init();
     if (app_main_load_config(get_config_path(argc, argv)) != 0) {
         log_error("app_main_load_config failed; continuing with default (headless, no modules)");
     }
+    printf("[%lldms] main: load config done\n", system_get_sys_run_time64());
 
     /* dlopen + module_init only; module_start runs after framework handles are ready. */
     boot_mark_early("loading SO modules");
     app_main_run();
+    printf("[%lldms] main: app_main_run(dlopen+module_init) done\n", system_get_sys_run_time64());
 
     int headless = !app_main_get_launch_mode_ui();
     const char *gui_config = app_main_get_gui_config_path();

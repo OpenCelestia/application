@@ -123,8 +123,8 @@ static void apps_fill_list(void)
     if (!s_list_box || !lv_obj_is_valid(s_list_box))
         return;
 
-    font18 = tablet_font_get_freetype_font(18);
-    font16 = tablet_font_get_freetype_font(16);
+    font18 = tablet_font_get_freetype_font(TABLET_UI_SIZE_TEXT_S);
+    font16 = tablet_font_get_freetype_font(TABLET_UI_SIZE_TEXT_S);
 
     s_building = 1;
     apps_clear_list();
@@ -272,7 +272,7 @@ lv_result_t tablet_setting_apps_create(lv_obj_t *parent)
         return LV_RESULT_INVALID;
 
     font22 = tablet_font_get_freetype_font(22);
-    font16 = tablet_font_get_freetype_font(16);
+    font16 = tablet_font_get_freetype_font(TABLET_UI_SIZE_TEXT_S);
 
     outer = lv_obj_create(parent);
     if (!outer)
@@ -294,14 +294,12 @@ lv_result_t tablet_setting_apps_create(lv_obj_t *parent)
     lv_obj_set_flex_grow(card, 1);
     lv_obj_set_style_bg_color(card, lv_color_hex(SETTING_CARD_BG), 0);
     lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(card, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_border_opa(card, SETTING_CARD_BORDER_OPA, 0);
+    /* Unified card skin: #2C2C32 solid hairline, shadow removed (design board 2026-12). */
+    lv_obj_set_style_border_color(card, lv_color_hex(SETTING_BORDER), 0);
+    lv_obj_set_style_border_opa(card, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(card, 1, 0);
     lv_obj_set_style_radius(card, GUI_SCALE(16), 0);
-    lv_obj_set_style_shadow_width(card, GUI_SCALE(12), 0);
-    lv_obj_set_style_shadow_ofs_y(card, GUI_SCALE_VER(3), 0);
-    lv_obj_set_style_shadow_color(card, lv_color_hex(0x000000), 0);
-    lv_obj_set_style_shadow_opa(card, LV_OPA_40, 0);
+    lv_obj_set_style_shadow_width(card, 0, 0);
     lv_obj_set_style_pad_all(card, 16, 0);
     lv_obj_set_style_pad_row(card, 10, 0);
     lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);

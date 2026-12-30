@@ -19,6 +19,8 @@
 #include "log.h"
 #include "system_memory.h"
 
+#include "src/draw/lv_image_decoder_private.h"
+
 #include <ctype.h>
 #include <dirent.h>
 #include <pthread.h>
@@ -34,16 +36,23 @@
 #define GALLERY_PATH_MAX            320
 #define GALLERY_LIST_INPUT_BLOCK_MS 400
 
-/* Palette; accent matches CAM_COLOR_ACTIVE in tablet_camera.c */
-#define GALLERY_COLOR_BG            0x101014
-#define GALLERY_COLOR_TOPBAR        0x1a1a1f
-#define GALLERY_COLOR_CARD          0x26262c
-#define GALLERY_COLOR_CARD_PRESSED  0x33333a
-#define GALLERY_COLOR_ACCENT        0xffcc00
-#define GALLERY_COLOR_TEXT          0xf2f2f4
-#define GALLERY_COLOR_TEXT_DIM      0x9a9aa0
-#define GALLERY_COLOR_ICON_DIM      0x4a4a52
-#define GALLERY_COLOR_BORDER        0x2c2c32
+/* Palette — unified tokens (design board 2026-12); names kept for call sites */
+#define GALLERY_COLOR_BG            TABLET_UI_COLOR_PAGE_BG
+#define GALLERY_COLOR_TOPBAR        TABLET_UI_COLOR_PANEL
+#define GALLERY_COLOR_CARD          TABLET_UI_COLOR_CARD
+#define GALLERY_COLOR_CARD_PRESSED  TABLET_UI_COLOR_ROW_PRESSED
+#define GALLERY_COLOR_ACCENT        TABLET_UI_COLOR_ACCENT
+#define GALLERY_COLOR_TEXT          TABLET_UI_COLOR_TEXT_MAIN
+#define GALLERY_COLOR_TEXT_DIM      TABLET_UI_COLOR_TEXT_DIM
+#define GALLERY_COLOR_ICON_DIM      TABLET_UI_COLOR_TEXT_DIM /* inactive icons join text dim */
+#define GALLERY_COLOR_BORDER        TABLET_UI_COLOR_BORDER
+
+enum {
+    GALLERY_PLAY_STATUS_UNPLAYING = 0,
+    GALLERY_PLAY_STATUS_PLAYING = 1,
+    GALLERY_PLAY_STATUS_PAUSED  = 2,
+    GALLERY_PLAY_STATUS_ENDED   = 3
+};
 
 typedef struct {
     char path[GALLERY_PATH_MAX];
@@ -86,6 +95,28 @@ typedef struct {
     uint8_t *nv12_raw_buf;  /* raw frame at footer dims; background thread writes here */
     uint8_t *photo_jpg;
     lv_image_dsc_t photo_dsc;
+
+    /* video playback controls */
+    lv_obj_t *video_controls;
+    lv_obj_t *play_btn;
+    lv_obj_t *progress_bar;
+    lv_obj_t *time_label;
+    int playing_status;
+    long long play_total_time;
+    long long play_pos_ms;
+    pthread_cond_t play_cond;
+    long long pending_seek_ms;
+    int pending_seek_tries;
+
+    /* Photo thumbnail grid, one RGB888 thumb decoded per timer tick. */
+    lv_obj_t *cell_imgs[GALLERY_FILE_MAX];
+    lv_obj_t *cell_ph[GALLERY_FILE_MAX];
+    uint8_t *thumb_buf[GALLERY_FILE_MAX];
+    lv_image_dsc_t thumb_dsc[GALLERY_FILE_MAX];
+    lv_timer_t *thumb_timer;
+    int thumb_next;
+    int cell_w;
+    int cell_h;
 } gallery_ctx_t;
 
 static gallery_ctx_t s_gallery;
@@ -100,12 +131,17 @@ static void event_tab_switch(lv_event_t *e);
 static void event_preview_tap(lv_event_t *e);
 static void event_preview_prev(lv_event_t *e);
 static void event_preview_next(lv_event_t *e);
+static void event_video_play_cb(lv_event_t *e);
+static void event_video_seek_cb(lv_event_t *e);
 static void gallery_stop_video_play(void);
 static void gallery_preview_controls_show(void);
+static int gallery_start_video_play(const char *path);
+static void gallery_thumbs_release(void);
 
 static int gallery_top_h(void)
 {
-    return GUI_SCALE_VER(64);
+    /* Unified top-bar height 48 (was 64). */
+    return GUI_SCALE_VER(48);
 }
 
 static lv_font_t *gallery_font(void)
@@ -125,38 +161,6 @@ static void gallery_obj_strip_pad(lv_obj_t *obj)
     lv_obj_set_style_pad_all(obj, 0, 0);
     lv_obj_set_style_border_width(obj, 0, 0);
     lv_obj_set_style_radius(obj, 0, 0);
-}
-
-static lv_obj_t *gallery_make_solid_btn(lv_obj_t *parent, const char *text, int w, int h,
-                                        uint32_t bg, lv_opa_t bg_opa, int radius,
-                                        lv_event_cb_t cb)
-{
-    lv_obj_t *btn = lv_button_create(parent);
-    lv_obj_t *lb;
-    lv_font_t *font = gallery_font();
-
-    lv_obj_set_size(btn, w, h);
-    lv_obj_set_style_radius(btn, radius, 0);
-    lv_obj_set_style_bg_color(btn, lv_color_hex(bg), 0);
-    lv_obj_set_style_bg_opa(btn, bg_opa, 0);
-    lv_obj_set_style_border_width(btn, 0, 0);
-    lv_obj_set_style_shadow_width(btn, 0, 0);
-    /* Pill buttons: keep the glyph clear of the rounded ends. */
-    lv_obj_set_style_pad_all(btn, 0, 0);
-    lv_obj_set_style_pad_hor(btn, GUI_SCALE(24), 0);
-    /* Press feedback: darkens and solidifies on press. */
-    lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, LV_STATE_PRESSED);
-    lv_obj_set_style_bg_color(btn, lv_color_hex(0x000000), LV_STATE_PRESSED);
-    lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_add_event_cb(btn, cb, LV_EVENT_LONG_PRESSED, NULL);
-    lv_obj_set_ext_click_area(btn, 10);
-    lb = lv_label_create(btn);
-    lv_label_set_text(lb, text);
-    lv_obj_set_style_text_color(lb, lv_color_hex(0xffffff), 0);
-    if (font)
-        lv_obj_set_style_text_font(lb, font, 0);
-    lv_obj_center(lb);
-    return btn;
 }
 
 static int starts_with_ci(const char *s, const char *prefix)
@@ -320,16 +324,65 @@ static void gallery_i420_to_nv12_scaled(const media_frame_pixel_t *frame,
     }
 }
 
+static void gallery_time_label_update(long long pos_ms, long long dur_ms)
+{
+    char buf[28];
+
+    if (!s_gallery.time_label || !lv_obj_is_valid(s_gallery.time_label))
+        return;
+    if (dur_ms <= 0 || pos_ms < 0)
+        return;
+    lv_snprintf(buf, sizeof(buf), "%02lld:%02lld / %02lld:%02lld",
+                pos_ms / 60000, pos_ms / 1000 % 60, dur_ms / 60000, dur_ms / 1000 % 60);
+    if (lv_strcmp(lv_label_get_text(s_gallery.time_label), buf) != 0)
+        lv_label_set_text(s_gallery.time_label, buf);
+}
+
 static void gallery_play_timer_cb(lv_timer_t *t)
 {
     (void)t;
+    int status;
+    long long pos_ms;
+    long long total_time;
     pthread_mutex_lock(&s_gallery.play_lock);
+    status = s_gallery.playing_status;
+    pos_ms = s_gallery.play_pos_ms;
+    total_time = s_gallery.play_total_time;
+
     if (s_gallery.play_pending && s_gallery.play_img && s_gallery.play_buf) {
         s_gallery.play_pending = 0;
         lv_image_set_src(s_gallery.play_img, &s_gallery.play_dsc);
         lv_obj_invalidate(s_gallery.play_img);
     }
     pthread_mutex_unlock(&s_gallery.play_lock);
+
+    /* The player may not accept a seek right after start: retry on later ticks. */
+    if (s_gallery.pending_seek_ms >= 0 && s_gallery.mm && s_gallery.mm->player &&
+        s_gallery.mm->player->seek && s_gallery.player) {
+        if (s_gallery.mm->player->seek(s_gallery.player, s_gallery.pending_seek_ms) == 0) {
+            s_gallery.pending_seek_ms = -1;
+        } else if (++s_gallery.pending_seek_tries > 30) {
+            log_warn("gallery: seek to %lldms gave up", s_gallery.pending_seek_ms);
+            s_gallery.pending_seek_ms = -1;
+        }
+    }
+
+    if (s_gallery.play_btn && lv_obj_is_valid(s_gallery.play_btn)) {
+        lv_obj_t *lb = lv_obj_get_child(s_gallery.play_btn, 0);
+        const char *sym = (status == GALLERY_PLAY_STATUS_PLAYING) ?
+                          LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY;
+
+        if (lb && lv_strcmp(lv_label_get_text(lb), sym) != 0)
+            lv_label_set_text(lb, sym);
+    }
+
+    if (s_gallery.progress_bar && lv_obj_is_valid(s_gallery.progress_bar) &&
+        total_time > 0 && pos_ms >= 0 && !lv_slider_is_dragged(s_gallery.progress_bar)) {
+        if (pos_ms > total_time)
+            pos_ms = total_time;
+        lv_slider_set_value(s_gallery.progress_bar, (int32_t)pos_ms, LV_ANIM_OFF);
+        gallery_time_label_update(pos_ms, total_time);
+    }
 }
 
 /* Scale NV12 to NV12. Same layout as live preview, so red stays red. */
@@ -393,27 +446,40 @@ static void *gallery_nv12_player_thread(void *arg)
             continue;
         }
 
+        /* Sleep while paused or ended. */
+        pthread_mutex_lock(&s_gallery.play_lock);
+        while (s_gallery.nv12_play_running &&
+               s_gallery.playing_status != GALLERY_PLAY_STATUS_PLAYING)
+            pthread_cond_wait(&s_gallery.play_cond, &s_gallery.play_lock);
+        pthread_mutex_unlock(&s_gallery.play_lock);
+        if (!s_gallery.nv12_play_running)
+            break;
+
         frame_bytes = nova_nv12_frame_size(s_gallery.nv12_footer.width,
                                            s_gallery.nv12_footer.height);
+        pthread_mutex_lock(&s_gallery.play_lock);
         n = fread(s_gallery.nv12_raw_buf, 1, frame_bytes, s_gallery.nv12_fp);
         if (n < frame_bytes) {
-            /* EOF: loop back to first frame */
-            fseek(s_gallery.nv12_fp, (long)s_gallery.nv12_data_offset, SEEK_SET);
-            n = fread(s_gallery.nv12_raw_buf, 1, frame_bytes, s_gallery.nv12_fp);
-            if (n < frame_bytes) {
-                usleep(20000);
-                continue;
-            }
+            s_gallery.playing_status = GALLERY_PLAY_STATUS_ENDED;
+            s_gallery.play_pos_ms = s_gallery.play_total_time;
+            pthread_mutex_unlock(&s_gallery.play_lock);
+            continue;
         }
 
-        pthread_mutex_lock(&s_gallery.play_lock);
+        long long fpos = ftell(s_gallery.nv12_fp);
+        long long idx  = (fpos - (long long)s_gallery.nv12_data_offset) / (long long)frame_bytes;
+        int fps = s_gallery.nv12_footer.fps > 0 ? s_gallery.nv12_footer.fps : 30;
+        s_gallery.play_pos_ms = idx * 1000 / fps;
+        pthread_mutex_unlock(&s_gallery.play_lock);
+
         if (s_gallery.play_buf && s_gallery.play_w && s_gallery.play_h) {
             gallery_nv12_scaled(s_gallery.nv12_raw_buf,
                                 s_gallery.nv12_footer.width, s_gallery.nv12_footer.height,
                                 s_gallery.play_buf, s_gallery.play_w, s_gallery.play_h);
+            pthread_mutex_lock(&s_gallery.play_lock);
             s_gallery.play_pending = 1;
+            pthread_mutex_unlock(&s_gallery.play_lock);
         }
-        pthread_mutex_unlock(&s_gallery.play_lock);
 
         sleep_us = s_gallery.nv12_footer.fps > 0 ?
                    1000000u / s_gallery.nv12_footer.fps : 66666u;
@@ -441,6 +507,9 @@ static void gallery_video_show_cb(int play_handle, media_frame_pixel_t *frame, v
         gallery_i420_to_nv12_scaled(frame, s_gallery.play_buf, s_gallery.play_w, s_gallery.play_h);
         s_gallery.play_pending = 1;
     }
+
+    if (frame->pts > 0)
+        s_gallery.play_pos_ms = frame->pts;
     pthread_mutex_unlock(&s_gallery.play_lock);
 }
 
@@ -452,10 +521,18 @@ static void gallery_stop_video_play(void)
     }
     s_gallery.playing = 0;
     s_gallery.play_pending = 0;
+    s_gallery.playing_status = GALLERY_PLAY_STATUS_UNPLAYING;
+    s_gallery.play_total_time = 0;
+    s_gallery.play_pos_ms = 0;
+    s_gallery.pending_seek_ms = -1;
+    s_gallery.pending_seek_tries = 0;
 
     /* Stop NV12 background player thread before touching shared state */
     if (s_gallery.nv12_play_running) {
+        pthread_mutex_lock(&s_gallery.play_lock);
         s_gallery.nv12_play_running = 0;
+        pthread_cond_broadcast(&s_gallery.play_cond);
+        pthread_mutex_unlock(&s_gallery.play_lock);
         pthread_join(s_gallery.nv12_play_thread, NULL);
     }
 
@@ -504,6 +581,10 @@ static void gallery_close_preview(void)
         s_gallery.preview_image = NULL;
         s_gallery.preview_bar = NULL;
         s_gallery.play_img = NULL;
+        s_gallery.video_controls = NULL;
+        s_gallery.play_btn = NULL;
+        s_gallery.progress_bar = NULL;
+        s_gallery.time_label = NULL;
     }
     if (s_gallery.photo_jpg) {
         free(s_gallery.photo_jpg);
@@ -515,6 +596,7 @@ static void gallery_close_preview(void)
 static void gallery_close_all(void)
 {
     gallery_close_preview();
+    gallery_thumbs_release();
     if (s_gallery.root) {
         lv_obj_delete(s_gallery.root);
         s_gallery.root = NULL;
@@ -525,8 +607,10 @@ static void gallery_close_all(void)
         s_gallery.on_close(s_gallery.user_data);
     s_list_block_until_tick = 0;
     pthread_mutex_destroy(&s_gallery.play_lock);
+    pthread_cond_destroy(&s_gallery.play_cond);
     memset(&s_gallery, 0, sizeof(s_gallery));
     pthread_mutex_init(&s_gallery.play_lock, NULL);
+    pthread_cond_init(&s_gallery.play_cond, NULL);
 }
 
 static void preview_close_defer_cb(lv_timer_t *t)
@@ -553,9 +637,8 @@ static int gallery_scan(tablet_gallery_type_t tab)
     const char *subdir = (tab == TABLET_GALLERY_PHOTO) ? TABLET_PHOTO_SUBDIR : TABLET_RECORD_SUBDIR;
 
     s_gallery.item_count = 0;
-    if (!tablet_album_is_ready())
-        return 0;
-    if (tablet_album_ensure_subdir(subdir, dir, sizeof(dir)) != 0)
+    /* Listing only reads; a read-only card must still show saved files. */
+    if (tablet_album_subdir_path(subdir, dir, sizeof(dir)) != 0)
         return 0;
 
     d = opendir(dir);
@@ -605,14 +688,6 @@ static lv_obj_t *gallery_create_preview_action_bar(lv_obj_t *parent)
     return bar;
 }
 
-/* Translucent buttons need a hairline outline to read on bright video. */
-static void gallery_style_overlay_btn(lv_obj_t *btn)
-{
-    lv_obj_set_style_border_width(btn, 1, 0);
-    lv_obj_set_style_border_color(btn, lv_color_hex(0xffffff), 0);
-    lv_obj_set_style_border_opa(btn, LV_OPA_30, 0);
-}
-
 /* Round prev/next button. Icon-only: keep the default symbol font (FreeType
  * Chinese.ttf has no FontAwesome range), do not apply gallery_font(). */
 static lv_obj_t *gallery_make_icon_btn(lv_obj_t *parent, const char *sym, int size,
@@ -634,29 +709,109 @@ static lv_obj_t *gallery_make_icon_btn(lv_obj_t *parent, const char *sym, int si
     lb = lv_label_create(btn);
     lv_label_set_text(lb, sym);
     lv_obj_set_style_text_color(lb, lv_color_hex(0xffffff), 0);
-    lv_obj_set_style_text_font(lb, tablet_font_get_montserrat_font(GUI_SCALE_VER(40)), 0);
+    lv_obj_set_style_text_font(lb, tablet_font_get_montserrat_font(GUI_SCALE_VER(size*0.75)), 0);
     lv_obj_center(lb);
     return btn;
 }
 
+static int gallery_player_replay(void)
+{
+    multimedia_t *mm = s_gallery.mm;
+
+    if (!mm || !mm->player || !s_gallery.player)
+        return -1;
+    if (mm->player->start(s_gallery.player) != 0)
+        return -1;
+    if (mm->player->set_video_show_callback)
+        mm->player->set_video_show_callback(s_gallery.player, gallery_video_show_cb, NULL);
+
+    pthread_mutex_lock(&s_gallery.play_lock);
+    s_gallery.playing_status = GALLERY_PLAY_STATUS_PLAYING;
+    s_gallery.play_pos_ms = 0;
+    s_gallery.pending_seek_ms = -1;
+    s_gallery.pending_seek_tries = 0;
+    pthread_mutex_unlock(&s_gallery.play_lock);
+    return 0;
+}
+
+static void gallery_create_video_controls(lv_obj_t *bar)
+{
+    lv_obj_t *row, *btn, *mid;
+    int row_h = GUI_SCALE_VER(64);
+
+    if (s_gallery.video_controls && lv_obj_is_valid(s_gallery.video_controls))
+        return;
+    row = lv_obj_create(bar);
+    gallery_obj_strip_pad(row);
+    lv_obj_set_size(row, lv_pct(100), row_h);
+    lv_obj_align(row, LV_ALIGN_BOTTOM_MID, 0, -TABLET_HOME_BAR_H);
+    lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+    s_gallery.video_controls = row;
+
+    btn = gallery_make_icon_btn(row, LV_SYMBOL_PAUSE, GUI_SCALE_VER(44), event_video_play_cb);
+    s_gallery.play_btn = btn;
+    lv_obj_align(btn, LV_ALIGN_LEFT_MID, GUI_SCALE(12), 0);
+
+    btn = gallery_make_icon_btn(row, LV_SYMBOL_TRASH, GUI_SCALE_VER(44), event_preview_delete);
+    lv_obj_align(btn, LV_ALIGN_RIGHT_MID, -GUI_SCALE(12), 0);
+
+    mid = lv_obj_create(row);
+    gallery_obj_strip_pad(mid);
+    lv_obj_set_size(mid, lv_pct(85), GUI_SCALE_VER(48));
+    lv_obj_align(mid, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_set_style_bg_opa(mid, LV_OPA_TRANSP, 0);
+    lv_obj_clear_flag(mid, LV_OBJ_FLAG_SCROLLABLE);
+
+    if (!s_gallery.nv12_fp) {
+        s_gallery.time_label = lv_label_create(mid);
+        lv_label_set_text(s_gallery.time_label, "00:00 / 00:00");
+        lv_obj_set_style_text_color(s_gallery.time_label, lv_color_hex(0xffffff), 0);
+        lv_obj_set_style_text_font(s_gallery.time_label,
+                               tablet_font_get_freetype_font(GUI_SCALE_VER(20)), 0);
+        lv_obj_align(s_gallery.time_label, LV_ALIGN_TOP_LEFT, 0, 0);
+        lv_obj_add_flag(s_gallery.time_label, LV_OBJ_FLAG_HIDDEN);
+    }
+    s_gallery.progress_bar = lv_slider_create(mid);
+    lv_obj_set_width(s_gallery.progress_bar, lv_pct(100));
+    lv_obj_set_height(s_gallery.progress_bar, GUI_SCALE_VER(3));
+    lv_obj_align(s_gallery.progress_bar, LV_ALIGN_BOTTOM_MID, 0, -GUI_SCALE_VER(12));
+    /* Larger knob + taller hit band so the thin 3 px track is easy to drag. */
+    lv_obj_set_style_pad_all(s_gallery.progress_bar, GUI_SCALE_VER(6), LV_PART_KNOB);
+    lv_obj_set_style_radius(s_gallery.progress_bar, LV_RADIUS_CIRCLE, LV_PART_KNOB);
+    /* Do not grow the knob while pressed (default theme's LV_STATE_PRESSED grow). */
+    lv_obj_set_style_transform_width(s_gallery.progress_bar, 0, LV_PART_KNOB | LV_STATE_PRESSED);
+    lv_obj_set_style_transform_height(s_gallery.progress_bar, 0, LV_PART_KNOB | LV_STATE_PRESSED);
+    lv_obj_set_ext_click_area(s_gallery.progress_bar, GUI_SCALE_VER(16));
+    lv_obj_set_style_bg_color(s_gallery.progress_bar, lv_color_hex(0xffffff), LV_PART_KNOB);
+    lv_obj_set_style_bg_opa(s_gallery.progress_bar, LV_OPA_COVER, LV_PART_KNOB);
+    lv_obj_set_style_bg_color(s_gallery.progress_bar, lv_color_hex(0xffffff), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_gallery.progress_bar, LV_OPA_30, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_gallery.progress_bar, lv_color_hex(0xffffff), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(s_gallery.progress_bar, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_slider_set_range(s_gallery.progress_bar, 0, 100);
+    lv_slider_set_value(s_gallery.progress_bar, 0, LV_ANIM_OFF);
+    lv_obj_add_event_cb(s_gallery.progress_bar, event_video_seek_cb,
+                        LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(s_gallery.progress_bar, event_video_seek_cb,
+                        LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(s_gallery.progress_bar, event_video_seek_cb,
+                        LV_EVENT_PRESSING, NULL);
+    lv_obj_add_flag(s_gallery.progress_bar, LV_OBJ_FLAG_HIDDEN);
+}
+
 static void gallery_add_preview_actions(lv_obj_t *bar)
 {
-    int btn_w = GUI_SCALE(150);
-    int btn_h = GUI_SCALE_VER(52);
     int nav_size = GUI_SCALE_VER(64);
     lv_obj_t *del;
-    lv_obj_t *back;
 
-    /* Solid pills: red delete stands out, dark back stays quiet on any frame. */
-    del = gallery_make_solid_btn(bar, lan("Delete"), btn_w, btn_h, 0xd93025,
-                                 (lv_opa_t)217, btn_h / 2, event_preview_delete);
-    gallery_style_overlay_btn(del);
-    lv_obj_align(del, LV_ALIGN_BOTTOM_LEFT, GUI_SCALE(12), -TABLET_HOME_BAR_H);
-
-    back = gallery_make_solid_btn(bar, lan("Back"), btn_w, btn_h, 0x1c1c20,
-                                  (lv_opa_t)191, btn_h / 2, event_preview_back);
-    gallery_style_overlay_btn(back);
-    lv_obj_align(back, LV_ALIGN_BOTTOM_RIGHT, -GUI_SCALE(12), -TABLET_HOME_BAR_H);
+    if (s_gallery.tab == TABLET_GALLERY_PHOTO) {
+        del = gallery_make_icon_btn(bar, LV_SYMBOL_TRASH, GUI_SCALE_VER(48),
+                                    event_preview_delete);
+        lv_obj_align(del, LV_ALIGN_BOTTOM_RIGHT, -GUI_SCALE(12), -GUI_SCALE(12));
+    } else {
+        gallery_create_video_controls(bar);
+    }
 
     /* Side arrows for prev/next; only useful with more than one item. */
     if (s_gallery.item_count > 1) {
@@ -701,6 +856,91 @@ static void event_preview_tap(lv_event_t *e)
 {
     (void)e;
     gallery_preview_controls_show();
+}
+
+static void event_video_play_cb(lv_event_t *e)
+{
+    (void)e;
+    if (!s_gallery.playing)
+        return;
+    if (s_gallery.nv12_fp) {
+        pthread_mutex_lock(&s_gallery.play_lock);
+        if (s_gallery.playing_status == GALLERY_PLAY_STATUS_PLAYING) {
+            s_gallery.playing_status = GALLERY_PLAY_STATUS_PAUSED;
+        } else {
+            if (s_gallery.playing_status == GALLERY_PLAY_STATUS_ENDED) {
+                fseek(s_gallery.nv12_fp, (long)s_gallery.nv12_data_offset, SEEK_SET);
+                s_gallery.play_pos_ms = 0;
+            }
+            s_gallery.playing_status = GALLERY_PLAY_STATUS_PLAYING;
+            pthread_cond_signal(&s_gallery.play_cond);
+        }
+        pthread_mutex_unlock(&s_gallery.play_lock);
+    } else if (s_gallery.playing_status == GALLERY_PLAY_STATUS_ENDED) {
+        if (gallery_player_replay() != 0)
+            show_toast_note(lan("Play failed"), 2000, 1);
+    } else if (s_gallery.playing_status == GALLERY_PLAY_STATUS_PAUSED) {
+        s_gallery.mm->player->resume(s_gallery.player);
+        s_gallery.playing_status = GALLERY_PLAY_STATUS_PLAYING;
+    } else {
+        s_gallery.mm->player->pause(s_gallery.player);
+        s_gallery.playing_status = GALLERY_PLAY_STATUS_PAUSED;
+    }
+    gallery_preview_controls_show();
+}
+
+static void event_video_seek_cb(lv_event_t *e)
+{
+    long long ms;
+    lv_obj_t *slider = lv_event_get_target(e);
+    lv_event_code_t code = lv_event_get_code(e);
+
+    if (code == LV_EVENT_PRESSING) {
+        gallery_preview_controls_show();
+        return;
+    }
+
+    if (!s_gallery.playing || s_gallery.play_total_time <= 0)
+        return;
+
+    ms = (long long)lv_slider_get_value(slider);
+    if (ms > s_gallery.play_total_time)
+        ms = s_gallery.play_total_time;
+
+    if (code == LV_EVENT_VALUE_CHANGED) {
+        if (lv_slider_is_dragged(slider))
+            gallery_time_label_update(ms, s_gallery.play_total_time);
+        return;
+    }
+
+    if (s_gallery.nv12_fp) {
+        size_t frame_size = nova_nv12_frame_size(s_gallery.nv12_footer.width,
+                                                 s_gallery.nv12_footer.height);
+        long long frame_index = s_gallery.nv12_footer.fps > 0 ?
+                                ms * s_gallery.nv12_footer.fps / 1000 : 0;
+
+        if (frame_index >= s_gallery.nv12_footer.n_frames)
+            frame_index = s_gallery.nv12_footer.n_frames ? s_gallery.nv12_footer.n_frames - 1 : 0;
+
+        pthread_mutex_lock(&s_gallery.play_lock);
+        fseek(s_gallery.nv12_fp,
+              (long)(s_gallery.nv12_data_offset + (uint64_t)frame_index * frame_size), SEEK_SET);
+        s_gallery.play_pos_ms = ms;
+        s_gallery.playing_status = GALLERY_PLAY_STATUS_PLAYING;
+        pthread_cond_signal(&s_gallery.play_cond);
+        pthread_mutex_unlock(&s_gallery.play_lock);
+    } else if (s_gallery.mm && s_gallery.mm->player && s_gallery.player &&
+               s_gallery.mm->player->seek) {
+        if (s_gallery.playing_status == GALLERY_PLAY_STATUS_ENDED) {
+            int idx = s_gallery.preview_item_idx;
+
+            if (idx >= 0 && idx < s_gallery.item_count)
+                gallery_start_video_play(s_gallery.items[idx].path);
+        }
+
+        s_gallery.pending_seek_ms = ms;
+        s_gallery.pending_seek_tries = 0;
+    }
 }
 
 static void gallery_show_photo_preview(const char *path, int idx)
@@ -761,6 +1001,7 @@ static void gallery_show_photo_preview(const char *path, int idx)
     action_bar = gallery_create_preview_action_bar(s_gallery.preview_root);
     gallery_add_preview_actions(action_bar);
     gallery_preview_controls_show();
+    tablet_create_home_bar(s_gallery.preview_root, event_preview_back, NULL);
 }
 
 static int gallery_check_nv12_trailer(const char *path,
@@ -812,6 +1053,167 @@ static int gallery_check_nv12_trailer(const char *path,
     return 0;
 }
 
+static void gallery_grid_cell_size(void)
+{
+    lv_display_t *disp = lv_display_get_default();
+    int w = disp ? (int)lv_display_get_horizontal_resolution(disp) : LV_HOR_RES;
+    int cw = (w - GUI_SCALE(12) * 2 - GUI_SCALE(10) * 2) / 3;
+
+    cw &= ~1;
+    s_gallery.cell_w = cw;
+    s_gallery.cell_h = (cw * 3 / 5) & ~1;
+}
+
+/* Nearest-neighbor RGB888 downscale; stride is in bytes. */
+static void gallery_rgb888_downscale(const uint8_t *src, int sw, int sh, int stride,
+                                     uint8_t *dst, int dw, int dh)
+{
+    int x;
+    int y;
+
+    for (y = 0; y < dh; y++) {
+        const uint8_t *srow = src + (size_t)(y * sh / dh) * stride;
+        uint8_t *drow = dst + (size_t)y * dw * 3;
+
+        for (x = 0; x < dw; x++) {
+            const uint8_t *p = srow + (size_t)(x * sw / dw) * 3;
+
+            drow[x * 3] = p[0];
+            drow[x * 3 + 1] = p[1];
+            drow[x * 3 + 2] = p[2];
+        }
+    }
+}
+
+static void gallery_thumb_store(int idx, uint8_t *buf, uint32_t tw, uint32_t th)
+{
+    lv_image_dsc_t *d = &s_gallery.thumb_dsc[idx];
+
+    s_gallery.thumb_buf[idx] = buf;
+    memset(d, 0, sizeof(*d));
+    d->header.magic = LV_IMAGE_HEADER_MAGIC;
+    d->header.cf = LV_COLOR_FORMAT_RGB888;
+    d->header.w = (uint16_t)tw;
+    d->header.h = (uint16_t)th;
+    d->header.stride = (uint16_t)(tw * 3u);
+    d->data = buf;
+    d->data_size = tw * th * 3u;
+}
+
+static int gallery_thumb_decode_photo(const char *path, int idx)
+{
+    void *sub = NULL;
+    size_t sub_len = 0;
+    unsigned sw = 0;
+    unsigned sh = 0;
+    lv_image_dsc_t jpeg_dsc;
+    lv_image_decoder_dsc_t dsc;
+    lv_image_decoder_args_t args;
+    const lv_draw_buf_t *decoded;
+    uint32_t tw;
+    uint32_t th;
+    int ret = -1;
+
+    tw = (uint32_t)((s_gallery.cell_w / 2) & ~1);
+    th = (uint32_t)((s_gallery.cell_h / 2) & ~1);
+    if (tw < 2 || th < 2)
+        return -1;
+    if (tablet_camera_photo_load_sub(path, &sub, &sub_len, &sw, &sh) != 0 || !sub)
+        return -1;
+
+    memset(&jpeg_dsc, 0, sizeof(jpeg_dsc));
+    jpeg_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    jpeg_dsc.header.cf = LV_COLOR_FORMAT_RGB888;
+    jpeg_dsc.header.w = (uint16_t)sw;
+    jpeg_dsc.header.h = (uint16_t)sh;
+    jpeg_dsc.data = sub;
+    jpeg_dsc.data_size = (uint32_t)sub_len;
+
+    /* no_cache: the full-size decode exceeds LV_CACHE_DEF_SIZE anyway and
+     * the small thumb is kept on our side. */
+    memset(&args, 0, sizeof(args));
+    args.no_cache = 1;
+    memset(&dsc, 0, sizeof(dsc));
+    if (lv_image_decoder_open(&dsc, &jpeg_dsc, &args) != LV_RESULT_OK || !dsc.decoded)
+        goto out;
+
+    decoded = dsc.decoded;
+    if (decoded->header.cf == LV_COLOR_FORMAT_RGB888 &&
+        decoded->header.w >= 2 && decoded->header.h >= 2) {
+        uint8_t *out = (uint8_t *)system_malloc((size_t)tw * th * 3u);
+
+        if (out) {
+            gallery_rgb888_downscale(decoded->data,
+                                     (int)decoded->header.w, (int)decoded->header.h,
+                                     (int)decoded->header.stride,
+                                     out, (int)tw, (int)th);
+            gallery_thumb_store(idx, out, tw, th);
+            ret = 0;
+        }
+    }
+    lv_image_decoder_close(&dsc);
+out:
+    free(sub);
+    return ret;
+}
+
+/* One photo per tick, paused while a preview is open. */
+static void gallery_thumb_timer_cb(lv_timer_t *t)
+{
+    int i;
+
+    if (!s_gallery.list || !lv_obj_is_valid(s_gallery.list) || s_gallery.thumb_timer != t) {
+        if (s_gallery.thumb_timer == t) {
+            lv_timer_delete(t);
+            s_gallery.thumb_timer = NULL;
+        }
+        return;
+    }
+    if (s_gallery.preview_root && lv_obj_is_valid(s_gallery.preview_root))
+        return;
+
+    i = s_gallery.thumb_next;
+    if (i >= s_gallery.item_count) {
+        lv_timer_delete(t);
+        s_gallery.thumb_timer = NULL;
+        return;
+    }
+    s_gallery.thumb_next++;
+
+    if (s_gallery.thumb_buf[i])
+        return;
+    if (!s_gallery.cell_imgs[i] || !lv_obj_is_valid(s_gallery.cell_imgs[i]))
+        return;
+
+    gallery_thumb_decode_photo(s_gallery.items[i].path, i);
+
+    if (s_gallery.thumb_buf[i] && lv_obj_is_valid(s_gallery.cell_imgs[i])) {
+        lv_image_set_src(s_gallery.cell_imgs[i], &s_gallery.thumb_dsc[i]);
+        if (s_gallery.cell_ph[i] && lv_obj_is_valid(s_gallery.cell_ph[i]))
+            lv_obj_add_flag(s_gallery.cell_ph[i], LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void gallery_thumbs_release(void)
+{
+    int i;
+
+    if (s_gallery.thumb_timer) {
+        lv_timer_delete(s_gallery.thumb_timer);
+        s_gallery.thumb_timer = NULL;
+    }
+    for (i = 0; i < GALLERY_FILE_MAX; i++) {
+        if (s_gallery.thumb_buf[i]) {
+            system_free(s_gallery.thumb_buf[i]);
+            s_gallery.thumb_buf[i] = NULL;
+        }
+        memset(&s_gallery.thumb_dsc[i], 0, sizeof(s_gallery.thumb_dsc[i]));
+        s_gallery.cell_imgs[i] = NULL;
+        s_gallery.cell_ph[i] = NULL;
+    }
+    s_gallery.thumb_next = 0;
+}
+
 /* All-zero NV12 is green; chroma must sit at 128 for black. */
 static void gallery_fill_nv12_black(uint8_t *buf, uint32_t w, uint32_t h)
 {
@@ -850,6 +1252,23 @@ static int gallery_bind_nv12_view(uint32_t dw, uint32_t view_h)
     if (s_gallery.preview_bar && lv_obj_is_valid(s_gallery.preview_bar))
         lv_obj_move_foreground(s_gallery.preview_bar);
     return 0;
+}
+
+/* Runs on the playback thread. */
+static void gallery_player_event_cb(media_player_handle_t handle, int event,
+                                    int what, int extra, void *user_data)
+{
+    (void)handle;
+    (void)what;
+    (void)extra;
+    (void)user_data;
+    if (event != MEDIA_PLAYER_EVENT_PLAYBACK_COMPLETE)
+        return;
+    pthread_mutex_lock(&s_gallery.play_lock);
+    s_gallery.playing_status = GALLERY_PLAY_STATUS_ENDED;
+    if (s_gallery.play_total_time > 0)
+        s_gallery.play_pos_ms = s_gallery.play_total_time;
+    pthread_mutex_unlock(&s_gallery.play_lock);
 }
 
 static int gallery_start_video_play(const char *path)
@@ -906,6 +1325,9 @@ static int gallery_start_video_play(const char *path)
 
         s_gallery.playing          = 1;
         s_gallery.nv12_play_running = 1;
+        s_gallery.play_total_time = footer.fps > 0 ?
+                                    (long long)footer.n_frames * 1000 / footer.fps : 0;
+        s_gallery.playing_status = GALLERY_PLAY_STATUS_PLAYING;
         if (pthread_create(&s_gallery.nv12_play_thread, NULL,
                            gallery_nv12_player_thread, NULL) != 0) {
             s_gallery.nv12_play_running = 0;
@@ -929,6 +1351,7 @@ static int gallery_start_video_play(const char *path)
     }
     {
         int pret;
+        long long duration = 0;
 
         if (gallery_bind_nv12_view(dw, view_h) != 0)
             goto no_preview;
@@ -953,6 +1376,15 @@ static int gallery_start_video_play(const char *path)
                                                             gallery_video_show_cb, NULL);
         if (pret != 0)
             goto player_fail;
+
+        if (s_gallery.mm->player->set_event_callback)
+            s_gallery.mm->player->set_event_callback(s_gallery.player,
+                                                     gallery_player_event_cb, NULL);
+        if (s_gallery.mm->player->get_duration)
+            (void)s_gallery.mm->player->get_duration(s_gallery.player, &duration);
+        if (duration > 0)
+            s_gallery.play_total_time = duration;
+        s_gallery.playing_status = GALLERY_PLAY_STATUS_PLAYING;
         s_gallery.play_timer = lv_timer_create(gallery_play_timer_cb, 33, NULL);
         log_info("gallery: decode sub H.264 track %s display=%ux%u", path, dw, view_h);
         return 0;
@@ -972,7 +1404,7 @@ no_preview:
         lv_obj_set_width(msg, lv_pct(80));
         lv_label_set_long_mode(msg, LV_LABEL_LONG_WRAP);
         lv_obj_align(msg, LV_ALIGN_CENTER, 0, -GUI_SCALE_VER(8));
-        lv_obj_set_style_text_color(msg, lv_color_hex(0xaaaaaa), 0);
+        lv_obj_set_style_text_color(msg, lv_color_hex(GALLERY_COLOR_TEXT_DIM), 0);
         lv_obj_set_style_text_align(msg, LV_TEXT_ALIGN_CENTER, 0);
         if (font)
             lv_obj_set_style_text_font(msg, font, 0);
@@ -983,11 +1415,10 @@ no_preview:
 
 static void gallery_show_video_preview(const char *path, const char *name, int idx)
 {
-    lv_obj_t *title;
     lv_obj_t *action_bar;
     lv_display_t *disp = lv_display_get_default();
-    lv_font_t *font = gallery_font();
 
+    (void)name;
     gallery_close_preview();
     /* Set before the UI builds: the prev/next arrows dim themselves from it. */
     s_gallery.preview_item_idx = idx;
@@ -999,28 +1430,30 @@ static void gallery_show_video_preview(const char *path, const char *name, int i
     lv_obj_set_style_bg_opa(s_gallery.preview_root, LV_OPA_COVER, 0);
     lv_obj_clear_flag(s_gallery.preview_root, LV_OBJ_FLAG_SCROLLABLE);
 
-    title = lv_label_create(s_gallery.preview_root);
-    lv_label_set_text(title, name ? name : "");
-    lv_obj_set_width(title, lv_pct(90));
-    lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, GUI_SCALE_VER(16));
-    lv_obj_set_style_text_color(title, lv_color_hex(0xffffff), 0);
-    if (font)
-        lv_obj_set_style_text_font(title, font, 0);
-
     /* Taps anywhere (controls hidden) bring the controls back. */
     lv_obj_add_event_cb(s_gallery.preview_root, event_preview_tap, LV_EVENT_CLICKED, NULL);
 
     action_bar = gallery_create_preview_action_bar(s_gallery.preview_root);
     gallery_add_preview_actions(action_bar);
-
     /* Tap-to-view plays immediately, same as photo preview. */
     if (gallery_start_video_play(path) != 0)
         show_toast_note(lan("Play failed"), 2000, 1);
-    /* Playback view is created after the title; keep the name visible. */
-    if (title && lv_obj_is_valid(title))
-        lv_obj_move_foreground(title);
+
+    if (s_gallery.play_total_time > 0) {
+        if (s_gallery.progress_bar && lv_obj_is_valid(s_gallery.progress_bar)) {
+            lv_slider_set_range(s_gallery.progress_bar, 0, (int32_t)s_gallery.play_total_time);
+            lv_slider_set_value(s_gallery.progress_bar, 0, LV_ANIM_OFF);
+            lv_obj_remove_flag(s_gallery.progress_bar, LV_OBJ_FLAG_HIDDEN);
+        }
+        /* The label only exists for player (non-NV12) videos. */
+        if (s_gallery.time_label && lv_obj_is_valid(s_gallery.time_label)) {
+            lv_obj_remove_flag(s_gallery.time_label, LV_OBJ_FLAG_HIDDEN);
+            gallery_time_label_update(0, s_gallery.play_total_time);
+        }
+    }
+
     gallery_preview_controls_show();
+    tablet_create_home_bar(s_gallery.preview_root, event_preview_back, NULL);
 }
 
 static void event_preview_delete(lv_event_t *e)
@@ -1234,6 +1667,49 @@ static lv_obj_t *gallery_create_item_card(lv_obj_t *parent, const gallery_item_t
     return card;
 }
 
+/* Photo cell: a dim placeholder icon until the thumbnail is decoded. */
+static lv_obj_t *gallery_create_grid_cell(lv_obj_t *parent, int idx)
+{
+    lv_obj_t *cell;
+    lv_obj_t *img;
+    lv_obj_t *ph;
+    lv_font_t *font_big = tablet_font_get_montserrat_font(GUI_SCALE(32));
+
+    cell = lv_button_create(parent);
+    lv_obj_set_size(cell, s_gallery.cell_w, s_gallery.cell_h);
+    lv_obj_set_style_radius(cell, GUI_SCALE(8), 0);
+    lv_obj_set_style_bg_color(cell, lv_color_hex(GALLERY_COLOR_CARD), 0);
+    lv_obj_set_style_bg_opa(cell, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(cell, 1, 0);
+    lv_obj_set_style_border_color(cell, lv_color_hex(GALLERY_COLOR_BORDER), 0);
+    lv_obj_set_style_shadow_width(cell, 0, 0);
+    lv_obj_set_style_pad_all(cell, 0, 0);
+    lv_obj_set_style_bg_color(cell, lv_color_hex(GALLERY_COLOR_CARD_PRESSED), LV_STATE_PRESSED);
+    lv_obj_add_event_cb(cell, event_list_item, LV_EVENT_CLICKED, NULL);
+    lv_obj_set_user_data(cell, (void *)(intptr_t)idx);
+    lv_obj_clear_flag(cell, LV_OBJ_FLAG_SCROLLABLE);
+
+    img = lv_image_create(cell);
+    s_gallery.cell_imgs[idx] = img;
+    gallery_obj_strip_pad(img);
+    lv_obj_set_size(img, lv_pct(100), lv_pct(100));
+    lv_obj_align(img, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_set_style_radius(img, GUI_SCALE(8), 0);
+    lv_image_set_inner_align(img, LV_IMAGE_ALIGN_COVER);
+    lv_obj_clear_flag(img, LV_OBJ_FLAG_CLICKABLE);
+
+    ph = lv_label_create(cell);
+    s_gallery.cell_ph[idx] = ph;
+    lv_label_set_text(ph, LV_SYMBOL_IMAGE);
+    lv_obj_set_style_text_color(ph, lv_color_hex(GALLERY_COLOR_ICON_DIM), 0);
+    if (font_big)
+        lv_obj_set_style_text_font(ph, font_big, 0);
+    lv_obj_center(ph);
+    lv_obj_clear_flag(ph, LV_OBJ_FLAG_CLICKABLE);
+
+    return cell;
+}
+
 static void gallery_fill_list(void)
 {
     int i;
@@ -1241,6 +1717,7 @@ static void gallery_fill_list(void)
 
     if (!s_gallery.list)
         return;
+    gallery_thumbs_release();
     lv_obj_clean(s_gallery.list);
 
     if (!tablet_album_is_ready()) {
@@ -1254,8 +1731,22 @@ static void gallery_fill_list(void)
         return;
     }
 
+    if (is_video) {
+        lv_obj_set_flex_flow(s_gallery.list, LV_FLEX_FLOW_COLUMN);
+        for (i = 0; i < s_gallery.item_count; i++)
+            gallery_create_item_card(s_gallery.list, &s_gallery.items[i], i, is_video);
+        return;
+    }
+
+    lv_obj_set_flex_flow(s_gallery.list, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_flex_align(s_gallery.list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START,
+                          LV_FLEX_ALIGN_START);
+    gallery_grid_cell_size();
     for (i = 0; i < s_gallery.item_count; i++)
-        gallery_create_item_card(s_gallery.list, &s_gallery.items[i], i, is_video);
+        gallery_create_grid_cell(s_gallery.list, i);
+
+    s_gallery.thumb_next = 0;
+    s_gallery.thumb_timer = lv_timer_create(gallery_thumb_timer_cb, 30, NULL);
 }
 
 static void event_gallery_back(lv_event_t *e)
@@ -1288,7 +1779,7 @@ static void event_tab_switch(lv_event_t *e)
             lb = lv_obj_get_child(ch, 0);
             if (lb)
                 lv_obj_set_style_text_color(lb, lv_color_hex(active ?
-                                            GALLERY_COLOR_ACCENT : 0x888888), 0);
+                                            GALLERY_COLOR_ACCENT : GALLERY_COLOR_TEXT_DIM), 0);
             ind = lv_obj_get_child(ch, 1);
             if (ind)
                 lv_obj_set_style_bg_opa(ind, active ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
@@ -1320,7 +1811,7 @@ static lv_obj_t *create_tab_button(lv_obj_t *parent, const char *text, int x,
     if (font)
         lv_obj_set_style_text_font(lb, font, 0);
     lv_obj_set_style_text_color(lb, lv_color_hex(active ?
-                                GALLERY_COLOR_ACCENT : 0x888888), 0);
+                                GALLERY_COLOR_ACCENT : GALLERY_COLOR_TEXT_DIM), 0);
     lv_obj_center(lb);
     /* Active-tab underline indicator, toggled in event_tab_switch. */
     ind = lv_obj_create(btn);
@@ -1339,7 +1830,6 @@ int tablet_camera_gallery_show(lv_obj_t *parent_hide, tablet_gallery_type_t init
 {
     lv_obj_t *screen;
     lv_obj_t *tabs;
-    lv_obj_t *back;
     lv_display_t *disp;
     int scr_h;
 
@@ -1351,6 +1841,7 @@ int tablet_camera_gallery_show(lv_obj_t *parent_hide, tablet_gallery_type_t init
     screen = lv_display_get_screen_active(disp);
     memset(&s_gallery, 0, sizeof(s_gallery));
     pthread_mutex_init(&s_gallery.play_lock, NULL);
+    pthread_cond_init(&s_gallery.play_cond, NULL);
     s_gallery.parent_hide = parent_hide;
     s_gallery.tab = initial_tab;
     s_gallery.on_close = on_close;
@@ -1368,6 +1859,7 @@ int tablet_camera_gallery_show(lv_obj_t *parent_hide, tablet_gallery_type_t init
     lv_obj_set_style_bg_color(s_gallery.root, lv_color_hex(GALLERY_COLOR_BG), 0);
     lv_obj_set_style_bg_opa(s_gallery.root, LV_OPA_COVER, 0);
     lv_obj_clear_flag(s_gallery.root, LV_OBJ_FLAG_SCROLLABLE);
+    tablet_create_home_bar(s_gallery.root, event_gallery_back, NULL);
 
     tabs = lv_obj_create(s_gallery.root);
     gallery_obj_strip_pad(tabs);
@@ -1380,18 +1872,15 @@ int tablet_camera_gallery_show(lv_obj_t *parent_hide, tablet_gallery_type_t init
     lv_obj_set_style_border_side(tabs, LV_BORDER_SIDE_BOTTOM, 0);
     lv_obj_clear_flag(tabs, LV_OBJ_FLAG_SCROLLABLE);
 
-    back = gallery_make_solid_btn(tabs, lan("Back"), GUI_SCALE(120), GUI_SCALE_VER(48),
-                                  0x3a3a3c, LV_OPA_60, GUI_SCALE_VER(24), event_gallery_back);
-    lv_obj_align(back, LV_ALIGN_LEFT_MID, GUI_SCALE(12), 0);
-
-    create_tab_button(tabs, lan("Photos"), GUI_SCALE(150), TABLET_GALLERY_PHOTO,
+    create_tab_button(tabs, lan("Photos"), GUI_SCALE(20), TABLET_GALLERY_PHOTO,
                       initial_tab == TABLET_GALLERY_PHOTO);
-    create_tab_button(tabs, lan("Videos"), GUI_SCALE(330), TABLET_GALLERY_VIDEO,
+    create_tab_button(tabs, lan("Videos"), GUI_SCALE(200), TABLET_GALLERY_VIDEO,
                       initial_tab == TABLET_GALLERY_VIDEO);
 
     s_gallery.list = lv_list_create(s_gallery.root);
     lv_obj_set_style_pad_all(s_gallery.list, GUI_SCALE(12), 0);
     lv_obj_set_style_pad_row(s_gallery.list, GUI_SCALE(10), 0);
+    lv_obj_set_style_pad_column(s_gallery.list, GUI_SCALE(10), 0);
     lv_obj_set_style_border_width(s_gallery.list, 0, 0);
     lv_obj_set_flex_flow(s_gallery.list, LV_FLEX_FLOW_COLUMN);
     lv_obj_add_flag(s_gallery.list, LV_OBJ_FLAG_SCROLLABLE);

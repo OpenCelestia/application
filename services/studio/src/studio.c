@@ -32,10 +32,9 @@
 #include "studio_internal.h"
 
 /*
- * Aos static image (mira): entry symbols are renamed so they cannot collide
- * with ipc_cam's module_init/module_start in the single user.elf link; the
- * project's aos_dl.c dlopen shim dispatches by so_path name (libstudio.so ->
- * studio_module_init / studio_module_start).
+ * Static-link images rename entry symbols so they cannot collide with
+ * ipc_cam's module_init/module_start; the dlopen shim dispatches by so_path
+ * name (libstudio.so -> studio_module_init / studio_module_start).
  */
 #ifdef KERNEL_AOS
 #define SA_INIT_NAME studio_module_init
@@ -57,21 +56,28 @@
  **********************/
 static void *accept_thread(void *arg);
 static void *client_thread(void *arg);
+#ifndef KERNEL_AOS
 static void *metrics_thread(void *arg);
 static void *kmsg_thread(void *arg);
 static void *syslog_thread(void *arg);
+#endif
 static int handle_frame(struct sa_client *c, uint32_t type, const uint8_t *payload, uint32_t len);
 static int read_full(int fd, uint8_t *buf, size_t len);
 static int write_full(int fd, const uint8_t *buf, size_t len);
 static char *build_hello_json(void);
+#ifndef KERNEL_AOS
 static char *build_metrics_json(void);
+#endif
 
 /*********************
  *  STATIC VARIABLES
  **********************/
 static int s_listen_fd = -1;
 static bool s_running = false;
-static pthread_t s_tid_accept, s_tid_metrics, s_tid_kmsg, s_tid_syslog;
+static pthread_t s_tid_accept;
+#ifndef KERNEL_AOS
+static pthread_t s_tid_metrics, s_tid_kmsg, s_tid_syslog;
+#endif
 
 /* extern-declared in studio_internal.h (agent_frame.c reads it) */
 pthread_mutex_t s_clients_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -80,12 +86,14 @@ struct sa_client *s_clients;
 /* metrics state shared between metrics_thread and broadcast */
 static pthread_mutex_t s_metrics_lock = PTHREAD_MUTEX_INITIALIZER;
 static char s_metrics_json[4096];
+#ifndef KERNEL_AOS
 static unsigned long s_prev_idle;
 static long s_last_total;
 #define SA_CORE_MAX 4
 static long s_core_total_prev[SA_CORE_MAX];
 static unsigned long s_core_idle_prev[SA_CORE_MAX];
 static int s_core_prev_n;
+#endif
 
 /*********************
  *      FUNCTIONS
@@ -215,6 +223,9 @@ void sa_broadcast_frame(const uint8_t *jpeg, uint32_t len)
 }
 
 /* ---------------- metrics ---------------- */
+
+/* Platforms without /proc, /dev/kmsg or syslogd keep metrics and log tail off. */
+#ifndef KERNEL_AOS
 
 static int parse_cpu_jiffies(const char *line, long *total_out, unsigned long *idle_out)
 {
@@ -778,6 +789,7 @@ static void *syslog_thread(void *arg)
     close(fd);
     return NULL;
 }
+#endif /* !KERNEL_AOS */
 
 /* ---------------- protocol handlers ---------------- */
 
@@ -1442,11 +1454,11 @@ int SA_START_NAME(void)
 
     s_running = true;
     pthread_create(&s_tid_accept, NULL, accept_thread, NULL);
+
+#ifndef KERNEL_AOS
     pthread_create(&s_tid_metrics, NULL, metrics_thread, NULL);
     pthread_create(&s_tid_kmsg, NULL, kmsg_thread, NULL);
     pthread_create(&s_tid_syslog, NULL, syslog_thread, NULL);
-
-#ifndef KERNEL_AOS
     if (sa_frame_init(NULL, NULL) != 0)
         AG_LOGW("frame channel init failed; SNAPSHOT/FRAME disabled");
 #endif

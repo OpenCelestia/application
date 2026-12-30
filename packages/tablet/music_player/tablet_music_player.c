@@ -22,13 +22,14 @@
 #define BTN_H 32
 #define BTN_H_SM 28
 
-#define COLOR_BG 0x1c1c1e
-#define COLOR_PANEL 0x1a2632
-#define COLOR_PANEL_DARK 0x101820
-#define COLOR_ACCENT 0x2f6fb0
-#define COLOR_TEXT 0xffffff
-#define COLOR_SUB 0x9ad0ff
-#define COLOR_ACTIVE 0x2f6fb0
+/* Unified tokens (design board 2026-12); accent was app-local blue. */
+#define COLOR_BG TABLET_UI_COLOR_PAGE_BG
+#define COLOR_PANEL TABLET_UI_COLOR_CARD
+#define COLOR_PANEL_DARK TABLET_UI_COLOR_PANEL
+#define COLOR_ACCENT TABLET_UI_COLOR_ACCENT
+#define COLOR_TEXT TABLET_UI_COLOR_TEXT_MAIN
+#define COLOR_SUB TABLET_UI_COLOR_TEXT_DIM
+#define COLOR_ACTIVE TABLET_UI_COLOR_ACCENT
 
 typedef struct {
     lv_obj_t *main;
@@ -91,18 +92,10 @@ static lv_obj_t *make_small_label(lv_obj_t *parent, const char *text)
 
 static lv_obj_t *make_button(lv_obj_t *parent, const char *text, int w, int h)
 {
-    lv_obj_t *btn = lv_button_create(parent);
-    lv_obj_set_size(btn, w, h);
-    lv_obj_set_style_radius(btn, 6, 0);
-    lv_obj_set_style_bg_color(btn, lv_color_hex(COLOR_ACCENT), 0);
-    lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
-    lv_obj_set_style_shadow_width(btn, 0, 0);
-    lv_obj_set_style_pad_all(btn, 2, 0);
-    lv_obj_t *l = lv_label_create(btn);
-    lv_obj_set_style_text_font(l, context.font_small, 0);
-    lv_obj_set_style_text_color(l, lv_color_hex(COLOR_TEXT), 0);
-    lv_label_set_text(l, text);
-    lv_obj_center(l);
+    /* Unified secondary capsule (design board 2026-12); was r6 blue 32px. */
+    lv_obj_t *btn = tablet_ui_create_button(parent, TABLET_UI_BTN_SECONDARY, text, w, h);
+    if (btn && h < 40)
+        lv_obj_set_style_pad_hor(btn, GUI_SCALE(12), 0); /* compact controls keep fit */
     return btn;
 }
 
@@ -432,7 +425,9 @@ static void refresh_list(void)
     for (int i = 0; i < context.file_count; i++) {
         lv_obj_t *btn = lv_list_add_btn(context.list, LV_SYMBOL_AUDIO, base_name(context.files[i]));
         lv_obj_set_style_text_font(btn, context.font_small, 0);
-        lv_obj_set_style_text_color(btn, lv_color_hex(COLOR_TEXT), 0);
+        /* Dark text on the accent (yellow) current row for contrast. */
+        lv_obj_set_style_text_color(btn, lv_color_hex(
+            i == context.current_index ? 0x1A1A1F : COLOR_TEXT), 0);
         lv_obj_set_style_bg_color(btn, lv_color_hex(i == context.current_index ? COLOR_ACTIVE : COLOR_PANEL_DARK), 0);
         lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
         lv_obj_set_style_min_height(btn, BTN_H_SM, 0);
@@ -567,7 +562,7 @@ lv_result_t tablet_music_player_create(lv_obj_t *main)
     context.font = tablet_font_get_freetype_font(22);
     if (!context.font)
         context.font = tablet_font_get_montserrat_font(24);
-    context.font_small = tablet_font_get_freetype_font(16);
+    context.font_small = tablet_font_get_freetype_font(TABLET_UI_SIZE_TEXT_S);
     if (!context.font_small)
         context.font_small = context.font;
     context.current_index = -1;
@@ -627,6 +622,7 @@ lv_result_t tablet_music_player_create(lv_obj_t *main)
     context.progress = lv_slider_create(left);
     lv_obj_set_width(context.progress, LV_PCT(100));
     lv_obj_set_height(context.progress, 8);
+    tablet_ui_style_slider(context.progress);
     lv_slider_set_range(context.progress, 0, 100);
     lv_slider_set_value(context.progress, 0, LV_ANIM_OFF);
     lv_obj_add_event_cb(context.progress, progress_cb, LV_EVENT_VALUE_CHANGED, NULL);
@@ -668,6 +664,7 @@ lv_result_t tablet_music_player_create(lv_obj_t *main)
     context.volume_slider = lv_slider_create(left);
     lv_obj_set_width(context.volume_slider, LV_PCT(100));
     lv_obj_set_height(context.volume_slider, 8);
+    tablet_ui_style_slider(context.volume_slider);
     lv_slider_set_range(context.volume_slider, 0, 100);
     lv_slider_set_value(context.volume_slider, context.volume, LV_ANIM_OFF);
     lv_obj_add_event_cb(context.volume_slider, volume_cb, LV_EVENT_VALUE_CHANGED, NULL);

@@ -1,0 +1,10 @@
+{
+  "app_id": "video_call",
+  "name": "视频通话",
+  "action": "video_call",
+  "icon": "res/icon.png",
+  "entry_so": "lib/libvideo_call_app.so",
+  "entry_symbol": "app_entry_start_video_call",
+  "destroy_symbol": "wearable_video_call_ui_destroy",
+  "version": "1.0.0"
+}

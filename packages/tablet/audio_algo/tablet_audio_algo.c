@@ -16,12 +16,12 @@
 #include "tablet_common.h"
 #include "tablet_font.h"
 
-/* Match settings / 副本 nova dark theme (same hex as tablet_setting.h SETTING_*) */
-#define SSL_PAGE_BG      0x1c1c1eU
-#define SSL_CONTENT_BG   0x242426U
-#define SSL_TEXT         0xffffffU
-#define SSL_TEXT_SEC     0x98989dU
-#define SSL_BORDER       0x48484aU
+/* Match settings / backup nova dark theme (same hex as tablet_setting.h SETTING_*) */
+#define SSL_PAGE_BG      TABLET_UI_COLOR_PAGE_BG
+#define SSL_CONTENT_BG   TABLET_UI_COLOR_CARD
+#define SSL_TEXT         TABLET_UI_COLOR_TEXT_MAIN
+#define SSL_TEXT_SEC     TABLET_UI_COLOR_TEXT_DIM
+#define SSL_BORDER       TABLET_UI_COLOR_BORDER
 
 #define PCM_SAMPLE_INTERVAL_MS     40
 #define PCM_EVENT_MAX              24
@@ -210,6 +210,7 @@ static lv_obj_t *ssl_sound_slider_init(lv_obj_t *parent)
 
     lv_obj_t *slider = lv_slider_create(parent);
     lv_obj_set_width(slider, LV_PCT(92));
+    tablet_ui_style_slider(slider); /* unified track/indicator (design board 2026-12) */
     lv_slider_set_range(slider, min, max);
     lv_slider_set_value(slider, middle, LV_ANIM_OFF);
     lv_obj_add_event_cb(slider, slider_event_callback, LV_EVENT_VALUE_CHANGED, NULL);
@@ -1411,7 +1412,7 @@ lv_result_t tablet_audio_algo_create(lv_obj_t *main)
 
     tablet_create_top(window, i18n_text("Audio Algorithm", "音频算法"), event_handler_btn_back, main);
 
-    /* Content area below title bar — same structure as settings (副本) */
+    /* Content area below title bar — same structure as settings (backup copy) */
     lv_obj_t *body = lv_obj_create(window);
     lv_obj_remove_style_all(body);
     lv_obj_set_size(body, LV_PCT(100), LV_PCT(90));

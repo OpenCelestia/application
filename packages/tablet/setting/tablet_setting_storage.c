@@ -290,8 +290,8 @@ static void storage_style_dropdown(lv_obj_t *dd, lv_font_t *font)
     }
     lv_obj_set_style_bg_color(dd, lv_color_hex(SETTING_CARD_ITEM), 0);
     lv_obj_set_style_text_color(dd, lv_color_hex(SETTING_TEXT), 0);
-    lv_obj_set_style_border_color(dd, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_border_opa(dd, SETTING_CARD_BORDER_OPA, 0);
+    lv_obj_set_style_border_color(dd, lv_color_hex(SETTING_BORDER), 0);
+    lv_obj_set_style_border_opa(dd, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(dd, 1, 0);
     lv_obj_set_style_radius(dd, GUI_SCALE(10), 0);
     lv_obj_set_style_pad_hor(dd, 12, 0);
@@ -304,13 +304,11 @@ static void storage_style_dropdown(lv_obj_t *dd, lv_font_t *font)
         }
         lv_obj_set_style_bg_color(list, lv_color_hex(SETTING_CARD_BG), 0);
         lv_obj_set_style_text_color(list, lv_color_hex(SETTING_TEXT), 0);
-        lv_obj_set_style_border_color(list, lv_color_hex(0xFFFFFF), 0);
-        lv_obj_set_style_border_opa(list, SETTING_CARD_BORDER_OPA, 0);
+        lv_obj_set_style_border_color(list, lv_color_hex(SETTING_BORDER), 0);
+        lv_obj_set_style_border_opa(list, LV_OPA_COVER, 0);
         lv_obj_set_style_border_width(list, 1, 0);
         lv_obj_set_style_radius(list, GUI_SCALE(10), 0);
-        lv_obj_set_style_shadow_width(list, GUI_SCALE(12), 0);
-        lv_obj_set_style_shadow_color(list, lv_color_hex(0x000000), 0);
-        lv_obj_set_style_shadow_opa(list, LV_OPA_40, 0);
+        lv_obj_set_style_shadow_width(list, 0, 0);
     }
 }
 
@@ -432,8 +430,9 @@ static void storage_show_restore_dialog(void)
         hint = "Will switch from USB disk mode to local storage and restart the app.";
     }
     scr = lv_display_get_screen_active(lv_display_get_default());
-    (void)msgbox_create_with_footer(scr, lan("note"), hint, footer_btns,
-                                      storage_restore_dialog_handler, 0);
+    (void)msgbox_create_with_footer_ex(scr, lan("note"), hint, footer_btns,
+                                       storage_restore_dialog_handler, 0,
+                                       MSGBOX_SKIN_LIGHT_FRIENDLY);
 }
 
 static void storage_auto_restore_on_leave(void)
@@ -539,8 +538,9 @@ static void storage_dropdown_event_handler(lv_event_t *e)
     }
 
     lv_obj_t *scr = lv_display_get_screen_active(lv_display_get_default());
-    (void)msgbox_create_with_footer(scr, lan("note"), hint, footer_btns,
-                                      storage_mode_footer_handler, 0);
+    (void)msgbox_create_with_footer_ex(scr, lan("note"), hint, footer_btns,
+                                       storage_mode_footer_handler, 0,
+                                       MSGBOX_SKIN_LIGHT_FRIENDLY);
 }
 
 static lv_obj_t *storage_create_hint_row(lv_obj_t *parent, const char *text, lv_font_t *font)
@@ -597,8 +597,8 @@ lv_result_t tablet_setting_storage_create(lv_obj_t *parent)
     }
 
     font22 = tablet_font_get_freetype_font(22);
-    font18 = tablet_font_get_freetype_font(18);
-    font16 = tablet_font_get_freetype_font(16);
+    font18 = tablet_font_get_freetype_font(TABLET_UI_SIZE_TEXT_S);
+    font16 = tablet_font_get_freetype_font(TABLET_UI_SIZE_TEXT_S);
     saved = storage_mode_ui_index();
     s_session_usb_active = (saved == STORAGE_MODE_USB_MSC) ? 1 : 0;
 
@@ -625,14 +625,12 @@ lv_result_t tablet_setting_storage_create(lv_obj_t *parent)
     lv_obj_set_style_max_width(card, 520, 0);
     lv_obj_set_style_bg_color(card, lv_color_hex(SETTING_CARD_BG), 0);
     lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(card, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_border_opa(card, SETTING_CARD_BORDER_OPA, 0);
+    /* Unified card skin: #2C2C32 solid hairline, shadow removed (design board 2026-12). */
+    lv_obj_set_style_border_color(card, lv_color_hex(SETTING_BORDER), 0);
+    lv_obj_set_style_border_opa(card, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(card, 1, 0);
     lv_obj_set_style_radius(card, GUI_SCALE(16), 0);
-    lv_obj_set_style_shadow_width(card, GUI_SCALE(12), 0);
-    lv_obj_set_style_shadow_ofs_y(card, GUI_SCALE_VER(3), 0);
-    lv_obj_set_style_shadow_color(card, lv_color_hex(0x000000), 0);
-    lv_obj_set_style_shadow_opa(card, LV_OPA_40, 0);
+    lv_obj_set_style_shadow_width(card, 0, 0);
     lv_obj_set_style_pad_all(card, 20, 0);
     lv_obj_set_style_pad_row(card, 14, 0);
     lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
@@ -662,7 +660,8 @@ lv_result_t tablet_setting_storage_create(lv_obj_t *parent)
     lv_obj_remove_style_all(status_box);
     lv_obj_set_width(status_box, LV_PCT(100));
     lv_obj_set_height(status_box, LV_SIZE_CONTENT);
-    lv_obj_set_style_bg_color(status_box, lv_color_hex(SETTING_CARD_ITEM), 0);
+    /* Read-only status strip: recessed panel tier, distinct from the lifted dropdown. */
+    lv_obj_set_style_bg_color(status_box, lv_color_hex(TABLET_UI_COLOR_PANEL), 0);
     lv_obj_set_style_bg_opa(status_box, LV_OPA_COVER, 0);
     lv_obj_set_style_border_color(status_box, lv_color_hex(SETTING_BORDER), 0);
     lv_obj_set_style_border_width(status_box, 1, 0);

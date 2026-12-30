@@ -8,8 +8,8 @@ Celestia 应用层，构建于 [`framework`](https://github.com/OpenCelestia/fra
 |------|------|
 | `app_main/` | 应用入口与运行时配置解析（`settings.json`：程序、启动模式、模块加载） |
 | `packages/common/` | tablet / wearable 共用 GUI 组件 |
-| `packages/tablet/` | Nova 大屏 launcher 与内置应用（camera、clock、setting、file_manager 等） |
-| `packages/wearable/` | Luna 小屏 launcher 与内置应用（camera、dashcam、power_keyd 等） |
+| `packages/tablet/` | Nova 大屏 launcher 与内置应用（ipc_camera、camera、setting、audio_algo、video_call 等） |
+| `packages/wearable/` | Luna 小屏 launcher 与内置应用（camera、dashcam、video_call、power_keyd 等） |
 | `packages/ipcamera/` | 无屏业务 SO（`module_init` / `module_start`） |
 | `services/` | 应用级服务（`uvc`、`weather` 等） |
 | `cloud/` | 云服务接入适配层（`aliyun`、`volc_engine`、`mike` 等） |

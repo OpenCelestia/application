@@ -2,17 +2,18 @@
 /*
  * Copyright (C) 2026 Guangzhou Anyka Microelectronics Co., Ltd.
  *
- * RTSP server start/stop wrapper for Luna dashcam (sub/vs1 only).
+ * RTSP server start/stop wrapper for the shared dashcam core. Luna serves the
+ * sub stream on vs1 (DASHCAM_RTSP_LIVE_CHANNEL=1, vs0/main rejected); Nova
+ * phase 1 serves vs0 until a dedicated dashcam_rtsp stream exists in its
+ * fw_video_config.json (channel from dashcam_platform.h).
  */
-#define LOG_TAG "WEARABLE_DASHCAM_RTSP"
+#define LOG_TAG "DASHCAM_RTSP"
 
 #include "dashcam_rtsp.h"
+#include "dashcam_platform.h"
 
 #include "log.h"
 #include "rtsp_protocol.h"
-
-/* Dashcam live URL is always vs1 (sub). Main/vs0 stays record-only. */
-#define DASHCAM_RTSP_LIVE_CHANNEL  1
 
 static rtsp_protocol_t *s_rtsp;
 static int s_running;
@@ -30,7 +31,8 @@ int dashcam_rtsp_start(void)
         return -1;
     }
 
-    /* Dashcam live view is sub-only: reject vs0 (main/record) on DESCRIBE/PLAY. */
+    /* Dashcam live view is single-channel: reject the other channel on
+     * DESCRIBE/PLAY (vs1→role dashcam_rtsp/sub, vs0→role main). */
     if (rtsp_protocol_set_live_channel_only(s_rtsp, DASHCAM_RTSP_LIVE_CHANNEL) != 0) {
         log_warn("rtsp set live channel filter failed");
         (void)rtsp_protocol_close(s_rtsp);
@@ -54,8 +56,8 @@ int dashcam_rtsp_start(void)
     }
 
     s_running = 1;
-    /* RTSP vs1 maps to role=sub (see rtsp_resolve_video_stream_id). */
-    log_info("rtsp server started (live=vs1 sub only; vs0 rejected)");
+    log_info("rtsp server started (live=vs%d only; vs%d rejected)",
+             DASHCAM_RTSP_LIVE_CHANNEL, DASHCAM_RTSP_LIVE_CHANNEL ? 0 : 1);
     return 0;
 }
 

@@ -120,6 +120,11 @@ static lv_font_t *wearable_clock_font_digits(uint16_t weight, const lv_font_t *f
 }
 
 #if CONFIG_NETWORK_SUPPORTED
+/* Non-zero while Wi-Fi is being re-provisioned (wearable_clock_set_wifi_retry_suspended):
+ * the boot retry loop must not re-issue connect_from_config() with the previously
+ * saved credentials in the middle of the new association. */
+static volatile int s_wifi_retry_suspended;
+
 /* Wall-clock-safe sleep: NTP settimeofday must not abort this wait. */
 static void wearable_clock_sleep_monotonic(unsigned int sec)
 {
@@ -175,6 +180,9 @@ static void wearable_clock_network_try_connect(void)
     network_wifi_station_state_e state = NETWORK_WIFI_STATION_STATE_DISCONNECTED;
     struct timespec now_ts;
     time_t now_mono;
+
+    if (s_wifi_retry_suspended)
+        return;
 
     if (!network || !network->wifi || !network->wifi->station)
         return;
@@ -703,14 +711,14 @@ static void wearable_clock_update_time_labels(void)
     time_t rawtime;
     struct tm *timeinfo;
     static const char *weekdays[] = {
-        /* Explicit \uXXXX avoids editor encoding glitches on「四」. */
-        "\u661f\u671f\u65e5", /* 星期日 */
-        "\u661f\u671f\u4e00", /* 星期一 */
-        "\u661f\u671f\u4e8c", /* 星期二 */
-        "\u661f\u671f\u4e09", /* 星期三 */
-        "\u661f\u671f\u56db", /* 星期四 */
-        "\u661f\u671f\u4e94", /* 星期五 */
-        "\u661f\u671f\u516d", /* 星期六 */
+        /* Explicit \uXXXX avoids editor encoding glitches on the Thursday glyph. */
+        "\u661f\u671f\u65e5", /* Sunday */
+        "\u661f\u671f\u4e00", /* Monday */
+        "\u661f\u671f\u4e8c", /* Tuesday */
+        "\u661f\u671f\u4e09", /* Wednesday */
+        "\u661f\u671f\u56db", /* Thursday */
+        "\u661f\u671f\u4e94", /* Friday */
+        "\u661f\u671f\u516d", /* Saturday */
     };
 
     if (!s_clock.label_time || !s_clock.label_date) {
@@ -728,7 +736,7 @@ static void wearable_clock_update_time_labels(void)
     if (s_clock.label_sec) {
         lv_label_set_text_fmt(s_clock.label_sec, "%02d", timeinfo->tm_sec);
     }
-    /* Trailing thin space:「四」glyph is taller/wider than「三」, avoid clip/garbled. */
+    /* Trailing thin space: the Thursday glyph is taller than Wednesday, avoid clipping. */
     lv_label_set_text_fmt(s_clock.label_date, "%s\u2009  %02d/%02d",
                           weekdays[timeinfo->tm_wday],
                           timeinfo->tm_mon + 1, timeinfo->tm_mday);
@@ -800,7 +808,7 @@ lv_obj_t *wearable_clock_create(lv_obj_t *parent)
 
     font_time = wearable_clock_font_digits(54, &lv_font_montserrat_48);
     font_sec = wearable_clock_font_digits(22, &lv_font_montserrat_24);
-    /* 16px:「四」bitmap at 18 often clips on 240 row and looks garbled. */
+    /* 16px: the Thursday bitmap at 18 often clips on a 240 row. */
     font_date = gui_font_get_cjk_font(16);
     if (!font_date) {
         font_date = wearable_clock_font_digits(16, &lv_font_montserrat_16);
@@ -947,7 +955,7 @@ lv_obj_t *wearable_clock_create(lv_obj_t *parent)
     lv_obj_remove_flag(s_clock.battery_tip, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_align(s_clock.battery_tip, LV_ALIGN_RIGHT_MID, 0, 0);
 
-    /* Single CJK line; pad so taller「四」is not clipped (looks like garbage). */
+    /* Single CJK line; pad so the taller Thursday glyph is not clipped. */
     s_clock.label_date = lv_label_create(s_clock.root);
     lv_obj_set_style_text_font(s_clock.label_date, font_date, 0);
     lv_obj_set_style_text_color(s_clock.label_date, lv_color_hex(0xcccccc), 0);
@@ -1011,4 +1019,13 @@ void wearable_clock_set_suspended(int suspended)
         lv_timer_pause(s_clock.timer);
     else
         lv_timer_resume(s_clock.timer);
+}
+
+void wearable_clock_set_wifi_retry_suspended(int suspended)
+{
+#if CONFIG_NETWORK_SUPPORTED
+    s_wifi_retry_suspended = suspended ? 1 : 0;
+#else
+    (void)suspended;
+#endif
 }

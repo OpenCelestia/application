@@ -30,6 +30,8 @@ THIRD_PARTY_SO_ALLOWLIST := $(CONFIG_THIRD_PARTY_SO_ALLOWLIST)
 MODULE_ROOT ?= $(shell pwd)
 BUILD_DIR ?= $(MODULE_ROOT)/build
 BUILD_APPLICATION_DIR ?= $(BUILD_DIR)
+# build.sh exports this; fallback for bare make (uvc/weather/... copy_src cp headers here)
+APPLICATION_INSTALL_DIR ?= $(_CELESTIA_ROOT)/out/$(notdir $(patsubst %/,%,$(dir $(PROJECT_CONFIG_FILE))))/install/application
 BIN_DIR := $(BUILD_DIR)/bin
 
 .DEFAULT_GOAL := all
@@ -46,12 +48,15 @@ endif
 # weather service before gui: packages/wearable (clock) and packages/tablet include weather_service.h,
 # so its header must be installed before the gui modules compile.
 obj-$(CONFIG_APP_WEATHER) += services/weather/
+# uvc service before packages: glass_cam links libuvc_server.a, so its static
+# lib must be built+installed before packages/aiglass compiles.
+obj-$(CONFIG_APP_UVC) += services/uvc/
 # studio (PC sync tool daemon) has no dependents; keep it next to weather.
 obj-$(CONFIG_APP_STUDIO) += services/studio/
 obj-$(CONFIG_APP_PACKAGES_TABLET) += packages/$(GUI_SUBDIR)/
 obj-$(CONFIG_APP_PACKAGES_WEARABLE) += packages/wearable/
 obj-$(CONFIG_APP_PACKAGES_IPCAMERA) += packages/ipcamera/
-obj-$(CONFIG_APP_UVC) += services/uvc/
+obj-$(CONFIG_APP_PACKAGES_AIGLASS) += packages/aiglass/
 obj-$(CONFIG_APP_MAIN_ENTRY) += app_main/
 
 .PHONY: all clean install_app_main $(obj-y) _ensure_application_build_dir
@@ -60,6 +65,7 @@ obj-$(CONFIG_APP_MAIN_ENTRY) += app_main/
 # (avoid parse-time $(shell mkdir) side effects; submodules still mkdir their own BUILD_DIR as needed).
 _ensure_application_build_dir:
 	@mkdir -p "$(BUILD_APPLICATION_DIR)"
+	@mkdir -p "$(APPLICATION_INSTALL_DIR)/include"
 
 all: _ensure_application_build_dir build_modules test install_app_main
 
@@ -71,11 +77,21 @@ install_app_main:
 		if [ ! -d "$$RUNTIME_CFG_DIR" ]; then RUNTIME_CFG_DIR="$(dir $(PROJECT_CONFIG_FILE))config"; fi; \
 		[ -z "$$APP_MAIN_TARGET" ] && APP_MAIN_TARGET=ipc_main; \
 		if [ -f "$(BUILD_APPLICATION_DIR)/app_main/$$APP_MAIN_TARGET" ]; then \
-			cp -f "$(BUILD_APPLICATION_DIR)/app_main/$$APP_MAIN_TARGET" "$(ROOTFS_DIR)/"; \
-			echo "Installed app_main $$APP_MAIN_TARGET to rootfs for packaging"; \
-			if [ "$(CONFIG_APP_MAIN_DEFER_HEAVY_SO)" = "y" ]; then \
-				cp -f "$(BUILD_APPLICATION_DIR)/app_main/$$APP_MAIN_TARGET" "$(ROOTFS_DIR)/ipc_home"; \
-				echo "Installed Scheme B alias ipc_home (-> $$APP_MAIN_TARGET)"; \
+			if [ "$(CONFIG_APP_MAIN_DYNAMIC_CORE_SO)" != "y" ]; then \
+				# Static core: stage under the _static name (picked up by aiglass \
+				# patch create_romfs.sh into ROMFS/lz4); drop the dynamic-mode \
+				# leftovers so packaging never mixes the two modes. \
+				rm -f "$(ROOTFS_DIR)/$$APP_MAIN_TARGET" "$(ROOTFS_DIR)/ipc_home"; \
+				cp -f "$(BUILD_APPLICATION_DIR)/app_main/$$APP_MAIN_TARGET" "$(ROOTFS_DIR)/aiglass_main_static"; \
+				echo "Installed app_main $$APP_MAIN_TARGET -> aiglass_main_static (static core, ROMFS/lz4)"; \
+			else \
+				rm -f "$(ROOTFS_DIR)/aiglass_main_static"; \
+				cp -f "$(BUILD_APPLICATION_DIR)/app_main/$$APP_MAIN_TARGET" "$(ROOTFS_DIR)/"; \
+				echo "Installed app_main $$APP_MAIN_TARGET to rootfs for packaging"; \
+				if [ "$(CONFIG_APP_MAIN_DEFER_HEAVY_SO)" = "y" ]; then \
+					cp -f "$(BUILD_APPLICATION_DIR)/app_main/$$APP_MAIN_TARGET" "$(ROOTFS_DIR)/ipc_home"; \
+					echo "Installed Scheme B alias ipc_home (-> $$APP_MAIN_TARGET)"; \
+				fi; \
 			fi; \
 		fi; \
 		GUI_CFG="$$RUNTIME_CFG_DIR/app_config.ini"; \
@@ -84,6 +100,14 @@ install_app_main:
 			mkdir -p "$(ROOTFS_DIR)/utils/etc/config"; \
 			cp -f "$$GUI_CFG" "$(ROOTFS_DIR)/utils/etc/config/app_config.ini"; \
 			echo "Installed app_config.ini from $$GUI_CFG"; \
+		fi; \
+		if [ -x "$(THIRD_PARTY_INSTALL_DIR)/umtp-responder/bin/umtprd" ]; then \
+			mkdir -p "$(ROOTFS_DIR)"; \
+			cp -f "$(THIRD_PARTY_INSTALL_DIR)/umtp-responder/bin/umtprd" "$(ROOTFS_DIR)/umtprd"; \
+			mkdir -p "$(ROOTFS_DIR)/utils/etc/config"; \
+			touch "$(ROOTFS_DIR)/utils/etc/config/enable_mtp_flag"; \
+			echo "Staged umtprd to $(ROOTFS_DIR)/umtprd (picked up by create_squashfs.sh)"; \
+			echo "Staged MTP switch flag utils/etc/config/enable_mtp_flag (picked up by create_jffs2fs.sh)"; \
 		fi; \
 		mkdir -p "$(ROOTFS_USR_LIB)" "$(ROOTFS_USR_LIB_MIRROR)"; \
 		if [ "$(APP_DEPLOY_THIRD_PARTY_SO)" = "y" ]; then \

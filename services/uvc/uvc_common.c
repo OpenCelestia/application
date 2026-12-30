@@ -17,6 +17,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -146,22 +147,18 @@ static struct uvc_frame_info uvc_frames_mjpeg[] = {
 //    UVC_FRAME_INFO4(800,480,333333,0),
     UVC_FRAME_INFO4(1280,960,333333,0),
     UVC_FRAME_INFO4(1920,1080,333333,0),
+    /* Terminator required: frame-count loops walk until width==0. */
+    UVC_FRAME_INFO4(0,0,0,0)
 
     //UVC_FRAME_INFO4(3840,2880,333333,0),
   //  UVC_FRAME_INFO4(2560,1440,333333,0),
-    //UVC_FRAME_INFO4(0,0,0,0)
 };
 static struct uvc_frame_info uvc_frames_h264[] = {
-//    UVC_FRAME_INFO4(320,240,333333,0),
-//    UVC_FRAME_INFO4(480,320,333333,0),
-//    UVC_FRAME_INFO4(640,480,333333,0),
-//    UVC_FRAME_INFO4(800,480,333333,0),
-    //UVC_FRAME_INFO4(1280,720,333333,0),
-    UVC_FRAME_INFO4(1280,960,333333,0),
-    UVC_FRAME_INFO4(1920,1080,333333,0),
-    //UVC_FRAME_INFO4(2560,1440,333333,0),
-    //UVC_FRAME_INFO4(2080,1536,333333,0),
-    //UVC_FRAME_INFO4(0,0,0,0)
+    /* Single frame entry: frames[0] is overwritten with the live encode
+     * params by uvc_video_config_encode_param(). Keeping exactly one entry
+     * matches the single frame uvc.sh advertises in configfs. */
+    UVC_FRAME_INFO4(2080,1536,333333,0),
+    UVC_FRAME_INFO4(0,0,0,0)
 };
 static struct uvc_frame_info uvc_frames_h265[] = {
 //    UVC_FRAME_INFO4(320,240,333333,0),
@@ -220,6 +217,11 @@ int uvc_video_config_encode_param(fw_video_enc_param *pvenc)
 	}
 	uvc_formats[0].frames[0].width = pvenc->width;
 	uvc_formats[0].frames[0].height = pvenc->height;
+	if (pvenc->framerate > 0)
+		/* Match the frame interval uvc.sh advertised in configfs (UVC unit
+		 * is 100ns): keeps probe/commit answers consistent for non-30fps
+		 * streams (e.g. uvc_photo 3840x2880@10). */
+		uvc_formats[0].frames[0].intervals[0] = 10000000 / pvenc->framerate;
 	
 	return 0;
 }
@@ -309,8 +311,6 @@ static int uvc_uninit_device(struct uvc_device* dev)
 
             free(dev->mem);
             break;
-
-        case IO_METHOD_USERPTR:
         default:
             if (dev->run_standalone) {
                 for (i = 0; i < dev->nbufs; ++i)
@@ -323,6 +323,38 @@ static int uvc_uninit_device(struct uvc_device* dev)
 
     return 0;
 }
+
+/* Full gadget teardown back to the pre-STREAMON state.
+ *
+ * Must run whenever streaming ends, INCLUDING the host-reset path: when the
+ * host aborts (endpoint reset, -ECONNRESET) the gadget only reports
+ * uvc_function_disable() and DQBUF/QBUF start failing WITHOUT any
+ * UVC_EVENT_STREAMOFF. Leaving the mmap buffers around then makes every
+ * later VIDIOC_REQBUFS fail with EBUSY and the camera never recovers.
+ *
+ * Called from the event thread (STREAMOFF) and the payload thread (DQBUF/QBUF
+ * failure); mutex + is_streaming gate keep the uninit single-shot (munmap/free
+ * are not idempotent). */
+static pthread_mutex_t uvc_disable_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static int uvc_video_reqbufs(struct uvc_device* dev, int nbufs);
+
+static void uvc_video_disable(struct uvc_device* dev)
+{
+    pthread_mutex_lock(&uvc_disable_mutex);
+    if (!dev->is_streaming) {
+        pthread_mutex_unlock(&uvc_disable_mutex);
+        return;
+    }
+    uvc_video_stream(dev, 0);
+    uvc_uninit_device(dev);
+    dev->mem = NULL;
+    uvc_video_reqbufs(dev, 0);
+    dev->is_streaming        = 0;
+    dev->first_buffer_queued = 0;
+    pthread_mutex_unlock(&uvc_disable_mutex);
+}
+
 int uvc_open(struct uvc_device** uvc, char* devname)
 {
     struct uvc_device* dev;
@@ -368,8 +400,10 @@ err:
     return ret;
 }
 
-static void uvc_close(struct uvc_device* dev)
+void uvc_close_dev(struct uvc_device* dev)
 {
+    if (dev == NULL)
+        return;
     close(dev->uvc_fd);
     free(dev);
 }
@@ -414,12 +448,27 @@ int uvc_video_process(struct uvc_device* dev,
         ret = ioctl(dev->uvc_fd, VIDIOC_DQBUF, &ubuf);
         if (ret < 0) {
             PRINT("VIDIOC_DQBUF failed index=%d\n", ubuf.index);
+            /* Host likely reset the interface (no STREAMOFF event is
+             * delivered on that path) — tear down so REQBUFS recovers. */
+            uvc_video_disable(dev);
             return ret;
         }
         if(len>dev->mem[ubuf.index].length)
         {
-            PRINT("stream len = %u > mem len=%u\n",
-                    len,dev->mem[ubuf.index].length);
+            /* Frame larger than the gadget buffer (e.g. a big 8MP MJPEG
+             * frame landing in a small V4L2 buffer): memcpy would overflow
+             * the heap. Drop the frame and requeue the buffer instead. */
+            PRINT("uvc: drop frame len=%u > buffer len=%u, requeue idx=%d\n",
+                    len,dev->mem[ubuf.index].length,ubuf.index);
+            dev->dqbuf_count++;
+            ret = ioctl(dev->uvc_fd, VIDIOC_QBUF, &ubuf);
+            if (ret < 0) {
+                PRINT("VIDIOC_QBUF failed index=%d\n", ubuf.index);
+                uvc_video_disable(dev);
+                return ret;
+            }
+            dev->qbuf_count++;
+            return 0;
         }
         //ubuf.bytesused = dev->video_fill_stream(
         //dev->user_dev,dev->mem[ubuf.index].start,ubuf.index);
@@ -429,6 +478,9 @@ int uvc_video_process(struct uvc_device* dev,
         ret = ioctl(dev->uvc_fd, VIDIOC_QBUF, &ubuf);
         if (ret < 0) {
             PRINT("VIDIOC_QBUF failed index=%d\n", ubuf.index);
+            /* Gadget got disabled underneath us (host abort): same
+             * recovery as DQBUF above. */
+            uvc_video_disable(dev);
             return ret;
         }
 
@@ -654,7 +706,10 @@ static int uvc_video_reqbufs_userptr(struct uvc_device* dev, int nbufs)
                 payload_size = dev->width * dev->height * 2;
                 break;
             case V4L2_PIX_FMT_MJPEG:
-                payload_size = dev->width * dev->height*1.5;
+                /* Compressed estimate (matches dwMaxVideoFrameSize); the
+                 * missing break used to fall through and double the size. */
+                payload_size = dev->width * dev->height / 3;
+                break;
             case V4L2_PIX_FMT_H264:
             case V4L2_PIX_FMT_HEVC:
                 payload_size = dev->width * dev->height;
@@ -787,7 +842,10 @@ static void uvc_fill_streaming_control(struct uvc_device* dev,
             ctrl->dwMaxVideoFrameSize = frame->width * frame->height * 2;
             break;
         case V4L2_PIX_FMT_MJPEG:
-            ctrl->dwMaxVideoFrameSize =  frame->width * frame->height;
+            /* Compressed size, not raw w*h: at 3840x2880 the raw value (11MB)
+             * makes conservative hosts refuse the alt setting. w*h/4 (2.75MB
+             * @8MP) covers the real q75 frame (~1.5-1.8MB) with headroom. */
+            ctrl->dwMaxVideoFrameSize =  frame->width * frame->height / 3;
             break;
         case V4L2_PIX_FMT_H264:
         case V4L2_PIX_FMT_HEVC:
@@ -1318,6 +1376,12 @@ static int uvc_events_process_data(
             target->dwMaxVideoFrameSize = frame->width * frame->height * 2;
             break;
         case V4L2_PIX_FMT_MJPEG:
+            /* Compressed size estimate, must match fill_streaming_control. */
+            target->dwMaxVideoFrameSize = frame->width * frame->height / 3;
+            if (dev->bulk) {
+                target->dwMaxPayloadTransferSize = target->dwMaxVideoFrameSize;
+            }
+            break;
         case V4L2_PIX_FMT_H264:
         case V4L2_PIX_FMT_HEVC:
             target->dwMaxVideoFrameSize = frame->width * frame->height;
@@ -1413,13 +1477,7 @@ __u32 uvc_events_process(struct uvc_device* dev)
         case UVC_EVENT_STREAMOFF:
             /* ... and now UVC streaming.. */
             PRINT("%s --> UVC_EVENT_STREAMOFF\n", __func__);
-            if (dev->is_streaming) {
-                uvc_video_stream(dev, 0);
-                uvc_uninit_device(dev);
-                uvc_video_reqbufs(dev, 0);
-                dev->is_streaming        = 0;
-                dev->first_buffer_queued = 0;
-            }
+            uvc_video_disable(dev);
             break;
     }
     return v4l2_event.type;

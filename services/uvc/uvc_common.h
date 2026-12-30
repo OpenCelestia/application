@@ -139,6 +139,7 @@ int uvc_video_config_encode_param(fw_video_enc_param *pvenc);
  * Functions
  */
 extern int uvc_open(struct uvc_device **uvc, char *devname);
+extern void uvc_close_dev(struct uvc_device *dev);
 extern void uvc_events_init(struct uvc_device *dev, int sensor_mode);
 extern __u32 uvc_events_process(struct uvc_device *dev);
 extern int uvc_video_process(struct uvc_device *dev, unsigned char *data, unsigned int len);

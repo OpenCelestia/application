@@ -288,7 +288,7 @@ static char s_last_ok_ssid[WIFI_SSID_LEN];
 /* Debounce same-SSID re-pair while wpa is restarting / QR still in frame. */
 static long long s_last_ok_ms;
 /* Snapshot of IP before QR-triggered disconnect+connect. Stale leftover IP must
- * never count as success (UI showed new SSID + old IP + 已连接). */
+ * never count as success (UI showed new SSID + old IP + connected). */
 static char s_pair_old_ip[64];
 static int s_pair_seen_down;
 #ifndef QR_SAME_SSID_DEBOUNCE_MS
@@ -501,7 +501,7 @@ static int qr_scan(wifi_info_t *info)
     unsigned copy_fail = 0;
     unsigned last_seen_ok = 0;
 
-    /* 扫码源：优先使用 UI preview 画面（tablet_video_ctrl 里已经拿到 NV12 并显示在屏幕上）。 */
+    /* Scan source: prefer the UI preview frame already shown by tablet_video_ctrl. */
     nv12_cap = (uint32_t)LCD_HOR_RES_MAX * (uint32_t)LCD_VER_RES_MAX * 3u / 2u;
     nv12_copy = (uint8_t *)malloc(nv12_cap);
     if (!nv12_copy) {
@@ -579,8 +579,8 @@ static int qr_scan(wifi_info_t *info)
         }
 
         /*
-         * ZXing 实现对输入格式有差异：有的版本吃 NV21（VU），有的能吃 NV12（UV）。
-         * 这里两种都试一次（代价很小），确保"看到预览就能解码"。
+         * ZXing builds differ on input format: some expect NV21 (VU), some accept NV12 (UV).
+         * Try both once so a visible preview can still decode.
          */
         long long t0 = system_get_sys_run_time64();
         zxing_calls++;
@@ -767,6 +767,12 @@ static void wifi_info_timer_cb(lv_timer_t *timer)
             snprintf(buf, sizeof(buf), "SSID: %s\n%s\nIP: %s",
                      ssid, lan("connected") ? lan("connected") : "Connected",
                      qr_ip_valid(ip) ? ip : "-");
+        } else if (eLinkState == LINK_STATE_RECV_QR_OR_WAV_INFO) {
+            /* QR parsed; connect starts after the notice sound. Not a failure. */
+            snprintf(buf, sizeof(buf), "SSID: %s\nPWD: %s\n%s...",
+                     g_connect_info.ssid[0] ? g_connect_info.ssid : "-",
+                     (g_connect_info.pwd[0] ? "******" : "-"),
+                     lan("connecting") ? lan("connecting") : "Connecting");
         } else if (eLinkState == LINK_STATE_QR_OR_WAV_INFO_GETTING ||
                    eLinkState == LINK_STATE_RESET) {
             snprintf(buf, sizeof(buf), "%s\n\n%s",
@@ -801,10 +807,10 @@ static void create_ui(lv_obj_t *parent)
     lv_obj_set_style_bg_opa(cont, LV_OPA_COVER, 0);
     lv_obj_remove_flag(cont, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
 
-    /* Top title bar (60px) */
+    /* Top title bar — unified top-bar height 48 (was 56) */
     lv_obj_t *header = lv_obj_create(cont);
     tablet_setting_flat_container(header);
-    lv_obj_set_size(header, LV_PCT(100), GUI_SCALE_VER(56));
+    lv_obj_set_size(header, LV_PCT(100), GUI_SCALE_VER(48));
     lv_obj_set_style_bg_color(header, lv_color_hex(SETTING_SIDEBAR_BG), 0);
     lv_obj_set_style_bg_opa(header, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(header, 0, 0);
@@ -845,15 +851,15 @@ static void create_ui(lv_obj_t *parent)
     lv_obj_set_style_bg_opa(video_area, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(video_area, GUI_SCALE(16), 0);
     /*
-     * 优化进入速度：
-     * - 这里先把 UI 画出来（不做 camera 初始化/stream_reg_client）
-     * - 再通过一次性 timer 异步启动 preview，避免"点进来卡黑屏"等待硬件初始化。
+     * Speed up entry:
+     * - Draw the UI first, without camera init or stream_reg_client.
+     * - Then start preview from a one-shot timer so entry does not sit on a black screen.
      */
     s_preview_area = video_area;
     s_preview_status_label = lv_label_create(video_area);
     lv_obj_set_style_text_color(s_preview_status_label, lv_color_hex(SETTING_TEXT_DIM), 0);
-    if (tablet_font_get_freetype_font(18))
-        lv_obj_set_style_text_font(s_preview_status_label, tablet_font_get_freetype_font(18), 0);
+    if (tablet_font_get_freetype_font(TABLET_UI_SIZE_TEXT_S))
+        lv_obj_set_style_text_font(s_preview_status_label, tablet_font_get_freetype_font(TABLET_UI_SIZE_TEXT_S), 0);
     lv_label_set_text(s_preview_status_label, lan("Camera initializing..."));
     lv_obj_align(s_preview_status_label, LV_ALIGN_TOP_MID, 0, 8);
 
@@ -864,28 +870,25 @@ static void create_ui(lv_obj_t *parent)
     lv_obj_set_height(wifi_panel, LV_SIZE_CONTENT);
     lv_obj_set_flex_grow(wifi_panel, 0);
     lv_obj_set_style_max_height(wifi_panel, LV_PCT(100), 0);
-    /* Same card recipe as AI right column: CARD_BG + launcher hairline + shadow */
+    /* Same card skin as AI right column: unified #2C2C32 hairline, no shadow */
     lv_obj_set_style_bg_color(wifi_panel, lv_color_hex(SETTING_CARD_BG), 0);
     lv_obj_set_style_bg_opa(wifi_panel, LV_OPA_COVER, 0);
     lv_obj_set_style_outline_width(wifi_panel, 0, 0);
     lv_obj_set_style_radius(wifi_panel, GUI_SCALE(16), 0);
     lv_obj_set_style_border_width(wifi_panel, 1, 0);
-    lv_obj_set_style_border_color(wifi_panel, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_set_style_border_opa(wifi_panel, SETTING_CARD_BORDER_OPA, 0);
-    lv_obj_set_style_shadow_width(wifi_panel, GUI_SCALE(12), 0);
-    lv_obj_set_style_shadow_ofs_y(wifi_panel, GUI_SCALE_VER(3), 0);
-    lv_obj_set_style_shadow_color(wifi_panel, lv_color_hex(0x000000), 0);
-    lv_obj_set_style_shadow_opa(wifi_panel, LV_OPA_40, 0);
+    lv_obj_set_style_border_color(wifi_panel, lv_color_hex(SETTING_BORDER), 0);
+    lv_obj_set_style_border_opa(wifi_panel, LV_OPA_COVER, 0);
+    lv_obj_set_style_shadow_width(wifi_panel, 0, 0);
     lv_obj_set_style_pad_all(wifi_panel, 10, 0);
     lv_obj_set_style_text_color(wifi_panel, lv_color_hex(SETTING_TEXT), 0);
-    if (tablet_font_get_freetype_font(18))
-        lv_obj_set_style_text_font(wifi_panel, tablet_font_get_freetype_font(18), 0);
+    if (tablet_font_get_freetype_font(TABLET_UI_SIZE_TEXT_S))
+        lv_obj_set_style_text_font(wifi_panel, tablet_font_get_freetype_font(TABLET_UI_SIZE_TEXT_S), 0);
 
     wifi_info_detail_label = lv_label_create(wifi_panel);
     lv_obj_set_size(wifi_info_detail_label, LV_PCT(100), LV_SIZE_CONTENT);
     lv_obj_set_style_text_color(wifi_info_detail_label, lv_color_hex(SETTING_TEXT), 0);
-    if (tablet_font_get_freetype_font(18))
-        lv_obj_set_style_text_font(wifi_info_detail_label, tablet_font_get_freetype_font(18), 0);
+    if (tablet_font_get_freetype_font(TABLET_UI_SIZE_TEXT_S))
+        lv_obj_set_style_text_font(wifi_info_detail_label, tablet_font_get_freetype_font(TABLET_UI_SIZE_TEXT_S), 0);
     lv_label_set_text(wifi_info_detail_label, lan("Please scan WiFi QR code") ? lan("Please scan WiFi QR code") : "Please scan WiFi QR code");
     lv_label_set_long_mode(wifi_info_detail_label, LV_LABEL_LONG_WRAP);
 
@@ -934,7 +937,7 @@ static void start_preview_timer_cb(lv_timer_t *t)
         return;
     }
 
-    /* UI 预览：内部会根据 video_cfg.json 自动选择 ui_preview/video_preview（参数不使用）。 */
+    /* UI preview: video_cfg.json selects ui_preview or video_preview. The argument is unused. */
     lv_result_t pr = tablet_video_ctrl_create_for_stream(s_preview_area, 1);
     log_info_app("[DBG_QR_PREVIEW] tablet_video_ctrl_create_for_stream ret=%d area=%p",
                  (int)pr, (void *)s_preview_area);
@@ -1002,8 +1005,8 @@ lv_result_t tablet_setting_qr_scan_create(lv_obj_t *parent)
         lv_timer_set_repeat_count(s_start_preview_timer, 1);
 
     /*
-     * 先让相机预览跑起来（tablet_video_ctrl_create_for_stream 已注册 client + timer），
-     * 再启动扫码线程去 stream_get_frame + ZXing，避免 UI 首屏卡顿/黑屏。
+     * Start the camera preview first (tablet_video_ctrl_create_for_stream already registered the client and timer),
+     * then start the scan thread for stream_get_frame + ZXing so the first screen does not stall.
      */
     if (s_start_pair_timer) {
         lv_timer_t *tmp = s_start_pair_timer;

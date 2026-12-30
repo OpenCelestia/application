@@ -5,6 +5,11 @@
  * Luna-only power-key daemon: long-press linux code 90 → GPIO2 PMIC shutdown.
  * Independent of luna_main; does not EVIOCGRAB (shares keyboard evdev).
  * Nova products must not build or install this binary.
+ *
+ * Shutdown is armed as soon as the key is known to be released: at startup
+ * via EVIOCGKEY, or on the first UP seen. A key still held at startup (the
+ * power-on long-press) stays disarmed until it is released, so that hold
+ * can never be mistaken for a shutdown request.
  */
 #define LOG_TAG "LUNA_POWER_KEYD"
 
@@ -16,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -167,19 +173,55 @@ static void pkd_drain_events(int fd)
         ;
 }
 
+/* 1 while the power key is down, 0 when released, -1 when unknown. */
+static int pkd_key_is_down(int fd)
+{
+    unsigned char key_bits[(KEY_MAX / 8) + 1];
+
+    if (s_linux_code <= 0 || s_linux_code > KEY_MAX)
+        return -1;
+
+    memset(key_bits, 0, sizeof(key_bits));
+    if (ioctl(fd, EVIOCGKEY(sizeof(key_bits)), key_bits) < 0)
+        return -1;
+
+    return (key_bits[s_linux_code / 8] & (1u << (s_linux_code % 8))) ? 1 : 0;
+}
+
+/*
+ * Arm from the real key state instead of waiting for the first UP: when the
+ * power-on hold was released before keyd got here, no UP will ever arrive
+ * and the first long-press would be ignored. Only a key still held at
+ * startup (the power-on hold) stays disarmed until its UP.
+ */
+static void pkd_arm_initial(int fd)
+{
+    int down = pkd_key_is_down(fd);
+
+    if (down == 0) {
+        s_armed = 1;
+        pkd_log("power key released at start, shutdown armed");
+    } else if (down < 0) {
+        s_armed = 0;
+        pkd_log("power key state unavailable, shutdown disarmed until first UP");
+    } else {
+        s_armed = 0;
+        pkd_log("power key held at start (power-on hold?), disarmed until UP");
+    }
+}
+
 static void pkd_on_key(int value)
 {
     uint64_t now = pkd_mono_ms();
 
-    /* Ignore boot release / bounce until grace expires. */
-    if (pkd_boot_grace_active(now)) {
-        s_pressed = 0;
-        s_down_ms = 0;
-        s_armed = 0;
-        return;
-    }
-
     if (value == 1) {
+        /* A press inside the boot grace may still be the power-on hold
+         * (leftover edges); it must not start the long-press timer. */
+        if (pkd_boot_grace_active(now)) {
+            s_pressed = 0;
+            s_down_ms = 0;
+            return;
+        }
         /* DOWN */
         s_pressed = 1;
         s_down_ms = now;
@@ -187,7 +229,9 @@ static void pkd_on_key(int value)
     }
 
     if (value == 0) {
-        /* UP — arm only after a real post-boot press cycle. */
+        /* UP — end of press; always safe, so it arms even inside the boot
+         * grace (an early let-go after power-on would otherwise leave
+         * shutdown disarmed until another tap). */
         s_pressed = 0;
         s_down_ms = 0;
         s_last_up_ms = now;
@@ -314,9 +358,9 @@ int main(int argc, char **argv)
     }
     s_start_ms = pkd_mono_ms();
     pkd_drain_events(fd);
-    s_armed = 0;
     s_pressed = 0;
     s_down_ms = 0;
+    pkd_arm_initial(fd);
     fprintf(stderr, "[" LOG_TAG "] listening %s (no grab, boot_grace=%dms)\n",
             dev_path, PKD_BOOT_GRACE_MS);
     fflush(stderr);

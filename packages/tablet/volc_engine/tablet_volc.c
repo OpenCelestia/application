@@ -2,7 +2,7 @@
 /*
  * Copyright (C) 2026 Guangzhou Anyka Microelectronics Co., Ltd.
  *
- * LVGL Volc engine UI, Doubao-style chat page (docs/design/nova/anypi_nova_volc_doubao.md):
+ * LVGL Volc engine UI, Doubao-style chat page:
  *   - default TEXT mode: centered conversation (dim user line + large bot line), no preview
  *   - VIDEO mode (camera toggle): fullscreen NV12 preview (same pattern as camera/tablet_camera.c)
  *     + translucent caption bar; stream registration follows the mode (epoch + bg thread)
@@ -49,17 +49,17 @@
 #define VOLC_PREVIEW_TIMER_MS       (1000 / 15)
 #define VOLC_UI_TIMER_MS            250
 
-/* Colors (Doubao dark scheme). */
-#define VOLC_COLOR_BG               0x12141A
-#define VOLC_COLOR_WHITE            0xFFFFFF
-#define VOLC_COLOR_DIM              0x9AA3AD
-#define VOLC_COLOR_BTN_BG           0x2C2C2E
-#define VOLC_COLOR_BTN_ON           0x34C759
-#define VOLC_COLOR_END              0xE5484D
+/* Colors — unified tokens (design board 2026-12); Doubao dark scheme retired. */
+#define VOLC_COLOR_BG               TABLET_UI_COLOR_PAGE_BG
+#define VOLC_COLOR_WHITE            TABLET_UI_COLOR_TEXT_MAIN
+#define VOLC_COLOR_DIM              TABLET_UI_COLOR_TEXT_DIM
+#define VOLC_COLOR_BTN_BG           TABLET_UI_COLOR_CARD
+#define VOLC_COLOR_BTN_ON           TABLET_UI_COLOR_OK
+#define VOLC_COLOR_END              TABLET_UI_COLOR_DANGER
 #define VOLC_FLOAT_OPA              LV_OPA_60
 
-/* volc_engine_init() 异步初始化状态：
- * 0=进行中，1=成功，-1=失败，-2=未联网（仅用于UI线程提示） */
+/* volc_engine_init() async state:
+ * 0 in progress, 1 success, -1 failure, -2 offline. UI thread hint only. */
 enum {
     VOLC_INIT_IN_PROGRESS = 0,
     VOLC_INIT_OK = 1,
@@ -115,7 +115,7 @@ static volatile int s_has_call_data;
 static int volc_preview_frame_cb(int handle, media_frame_info_t *frame, void *user_data);
 #endif
 
-/* 最新一条字幕（UI 线程写，label 只在变化时重绘） */
+/* Latest caption. The UI thread writes it; the label redraws only on change. */
 static char s_user_text[512];
 static char s_bot_text[512];
 
@@ -343,68 +343,11 @@ static lv_obj_t *volc_create_float_pill(lv_obj_t *parent, lv_coord_t w, lv_coord
     return pill;
 }
 
-/* 运行时绘制麦克风图标（LVGL 内置符号集无麦克风）：拾音头胶囊 + U 型支架 + 杆和底座。 */
+/* Runtime mic icon: the shared helper is tablet_ui_create_mic_icon; this keeps the old entry name. */
 static lv_obj_t *volc_create_mic_icon(lv_obj_t *parent)
 {
-    lv_obj_t *box = lv_obj_create(parent);
-    lv_obj_t *part;
-
-    if (box == NULL)
-        return NULL;
-    lv_obj_remove_style_all(box);
-    lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_SCROLL_CHAIN |
-                            LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_size(box, GUI_SCALE(36), GUI_SCALE(40));
-
-    /* 拾音头（胶囊） */
-    part = lv_obj_create(box);
-    if (part) {
-        lv_obj_remove_style_all(part);
-        lv_obj_remove_flag(part, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_size(part, GUI_SCALE(12), GUI_SCALE(20));
-        lv_obj_align(part, LV_ALIGN_TOP_MID, 0, 0);
-        lv_obj_set_style_radius(part, GUI_SCALE(6), 0);
-        lv_obj_set_style_bg_color(part, lv_color_hex(VOLC_COLOR_WHITE), 0);
-        lv_obj_set_style_bg_opa(part, LV_OPA_COVER, 0);
-    }
-
-    /* U 型支架（半圆弧，开口向上包住胶囊下半部） */
-    part = lv_arc_create(box);
-    if (part) {
-        lv_obj_remove_style_all(part);
-        lv_obj_remove_flag(part, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_size(part, GUI_SCALE(26), GUI_SCALE(26));
-        lv_obj_align(part, LV_ALIGN_TOP_MID, 0, GUI_SCALE(6));
-        lv_obj_set_style_arc_color(part, lv_color_hex(VOLC_COLOR_WHITE), LV_PART_MAIN);
-        lv_obj_set_style_arc_width(part, GUI_SCALE(3), LV_PART_MAIN);
-        lv_obj_set_style_arc_opa(part, LV_OPA_COVER, LV_PART_MAIN);
-        lv_obj_set_style_arc_width(part, 0, LV_PART_INDICATOR);
-        lv_arc_set_bg_angles(part, 0, 180);
-    }
-
-    /* 音柱杆 */
-    part = lv_obj_create(box);
-    if (part) {
-        lv_obj_remove_style_all(part);
-        lv_obj_remove_flag(part, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_size(part, GUI_SCALE(3), GUI_SCALE(5));
-        lv_obj_align(part, LV_ALIGN_TOP_MID, 0, GUI_SCALE(32));
-        lv_obj_set_style_bg_color(part, lv_color_hex(VOLC_COLOR_WHITE), 0);
-        lv_obj_set_style_bg_opa(part, LV_OPA_COVER, 0);
-    }
-
-    /* 底座 */
-    part = lv_obj_create(box);
-    if (part) {
-        lv_obj_remove_style_all(part);
-        lv_obj_remove_flag(part, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_size(part, GUI_SCALE(16), GUI_SCALE(3));
-        lv_obj_align(part, LV_ALIGN_TOP_MID, 0, GUI_SCALE(37));
-        lv_obj_set_style_bg_color(part, lv_color_hex(VOLC_COLOR_WHITE), 0);
-        lv_obj_set_style_bg_opa(part, LV_OPA_COVER, 0);
-    }
-
-    return box;
+    return tablet_ui_create_mic_icon(parent, GUI_SCALE(36),
+                                     lv_color_hex(VOLC_COLOR_WHITE));
 }
 
 static void volc_ptt_visual(context_t *ctx, int active)
@@ -418,7 +361,7 @@ static void volc_ptt_visual(context_t *ctx, int active)
                                  : volc_tr("Hold to talk", "按住说话"));
 }
 
-/* 点击切换：按一下开始采样（说话中、变绿），再按一下结束并发送。 */
+/* Tap to toggle: first tap starts capture, second tap stops and sends. */
 static void volc_ptt_toggle_cb(lv_event_t *e)
 {
     context_t *ctx = (context_t *)lv_event_get_user_data(e);
@@ -444,8 +387,8 @@ static void volc_ptt_toggle_cb(lv_event_t *e)
     volc_ptt_visual(ctx, ctx->ptt_active);
 }
 
-/* 单一文本区两模式共用：只换位置/背景/字体，label 不重建。
- * 文本模式=左上角透明大区（豆包对话页），视频模式=底部半透明字幕浮条。 */
+/* One text area shared by both modes. Only position, background, and font change.
+ * Text mode uses the large transparent area; video mode uses the bottom caption bar. */
 static void volc_chat_style_apply(context_t *ctx, int video)
 {
     if (ctx->chat_panel == NULL)
@@ -482,8 +425,8 @@ static void volc_chat_style_apply(context_t *ctx, int video)
     }
 }
 
-/* 视频模式切换：显示通路（预览/对话区）与上行 H.264 一起切换，
- * 流注册跟随模式（epoch 失效旧注册线程，切视频再后台注册）。 */
+/* Video mode switches the preview path and uplink H.264 together.
+ * Stream registration follows the mode; an epoch invalidates the old register thread. */
 static void volc_mode_apply(context_t *ctx)
 {
     int video;
@@ -503,7 +446,7 @@ static void volc_mode_apply(context_t *ctx)
             lv_obj_add_flag(ctx->image, LV_OBJ_FLAG_HIDDEN);
     }
 #endif
-    /* 对话区两模式共用一个 panel，仅切换位置/样式（修复双文本同显） */
+    /* Both modes share one chat panel and only change position and style. */
     if (ctx->chat_panel) {
         lv_obj_remove_flag(ctx->chat_panel, LV_OBJ_FLAG_HIDDEN);
         volc_chat_style_apply(ctx, video);
@@ -562,7 +505,7 @@ static void volc_ui_timer_cb(lv_timer_t *timer)
     if (ctx == NULL || ctx->closing || ctx->window == NULL)
         return;
 
-    /* 若后台初始化失败，在UI线程只弹一次提示。 */
+    /* If background init fails, show the UI hint only once. */
     if (!ctx->init_note_shown) {
         if (ctx->state == VOLC_INIT_NO_NETWORK) {
             ctx->init_note_shown = 1;
@@ -575,18 +518,18 @@ static void volc_ui_timer_cb(lv_timer_t *timer)
         }
     }
 
-    /* 状态胶囊只在文本变化时重绘 */
+    /* Redraw the status pill only when its text changes. */
     status = volc_status_text(ctx);
     if (ctx->status_label && strcmp(lv_label_get_text(ctx->status_label), status) != 0)
         lv_label_set_text(ctx->status_label, status);
 
-    /* 连接成功后按当前模式 re-apply 引擎画面开关（覆盖 init 复位竞态，一次性） */
+    /* After connect, re-apply the video switch for the current mode once. */
     if (!ctx->mode_synced && ctx->state == VOLC_INIT_OK) {
         ctx->mode_synced = 1;
         (void)volc_engine_set_video_enable(ctx->video_mode);
     }
 
-    /* 字幕：读到一条替换一行，无新消息不重绘 */
+    /* Caption: replace the line when a new message arrives. */
     notification = get_notification();
     if (notification == NULL || notification->queue == NULL)
         return;
@@ -627,7 +570,7 @@ static void volc_ui_timer_cb(lv_timer_t *timer)
 
 #define VOLC_PTT_SZ         GUI_SCALE(104)
 
-/* 对话区：两模式共用（位置/字体由 volc_chat_style_apply 按模式设置）。 */
+/* Chat area shared by both modes; volc_chat_style_apply sets position and font. */
 static void create_chat_panel(context_t *ctx, lv_obj_t *parent)
 {
     lv_obj_t *panel = lv_obj_create(parent);
@@ -658,7 +601,7 @@ static void create_chat_panel(context_t *ctx, lv_obj_t *parent)
     }
 }
 
-/* 说话圆钮：独立浮层（无底栏容器），mic 图标+文字，点击切换开始/结束。 */
+/* Talk button: floating mic icon and label. Tap toggles start and stop. */
 static void create_ptt_button(context_t *ctx, lv_obj_t *parent)
 {
     ctx->btn_ptt = lv_button_create(parent);
@@ -732,7 +675,7 @@ static void volc_engine_preload_svc_so(void)
         "/mnt/install/lib/libVolcEngineRTCLite.so",
         "/mnt/install/apps/volc_engine/lib/libVolcEngineRTCLite.so",
     };
-    /* SD (/mnt/install/lib) 优先：引擎库可不重烧 usr.sqsh4 直接从卡更新 */
+    /* Prefer SD (/mnt/install/lib) so the engine library can update without reflashing usr.sqsh4. */
     static const char *svc_candidates[] = {
         "/mnt/install/lib/libvolc_engine_svc.so",
         "libvolc_engine_svc.so",
@@ -871,7 +814,7 @@ static void volc_end_session(context_t *ctx)
         ctx->ui_timer = NULL;
     }
 
-    /* 先露出桌面再收流，与相机页退出顺序一致 */
+    /* Show the desktop before stopping the stream, same order as the camera page. */
     disp = lv_display_get_default();
     screen = disp ? lv_display_get_screen_active(disp) : NULL;
     if (screen)
@@ -892,7 +835,7 @@ static void volc_end_session(context_t *ctx)
     }
     (void)volc_engine_deinit();
 
-    /* 注销预览客户端并释放缓冲；frame 回调以 closing 门控 */
+    /* Unregister the preview client and free the buffer. The frame callback is gated by closing. */
     pthread_mutex_lock(&s_stream_lock);
     s_preview_epoch++;
     volc_stream_unreg_locked();
@@ -976,7 +919,7 @@ lv_result_t tablet_volc_create(lv_obj_t *main)
 
     memset(ctx, 0, sizeof(context_t));
     ctx->main = main;
-    ctx->video_mode = 0; /* 默认文本对话模式 */
+    ctx->video_mode = 0; /* Default to text chat mode. */
     g_multimedia = (multimedia_t *)app_main_get_multimedia();
 
     disp = lv_display_get_default();
@@ -987,7 +930,7 @@ lv_result_t tablet_volc_create(lv_obj_t *main)
         return LV_RESULT_INVALID;
     }
 
-    /* 异步启动：不要阻塞界面绘制（HTTP + 音视频初始化都在 volc_engine_init 里）。 */
+    /* Start asynchronously so HTTP and media init do not block the first paint. */
     ctx->state = VOLC_INIT_IN_PROGRESS;
 
     lv_obj_set_style_bg_opa(screen, LV_OPA_TRANSP, LV_PART_MAIN);
@@ -1005,7 +948,7 @@ lv_result_t tablet_volc_create(lv_obj_t *main)
     lv_obj_set_size(window, LV_HOR_RES, LV_VER_RES);
 
 #if CONFIG_IMAGE_WIDGET
-    /* 预览缓冲按 video_cfg.json 的 preview 尺寸申请，解析失败退化为屏大小 */
+    /* Allocate the preview buffer from video_cfg.json preview size, or the screen size if parsing fails. */
     {
         tablet_camera_streams_t streams;
         uint32_t w = (uint32_t)LV_HOR_RES;
@@ -1041,7 +984,7 @@ lv_result_t tablet_volc_create(lv_obj_t *main)
         lv_obj_set_size(ctx->image, LV_PCT(100), LV_PCT(100));
         lv_obj_center(ctx->image);
         lv_image_set_src(ctx->image, &ctx->image_dsc);
-        /* 默认文本模式：预览隐藏，流注册跟随视频模式（volc_mode_apply） */
+        /* Default text mode: preview hidden; stream registration follows video mode. */
         lv_obj_add_flag(ctx->image, LV_OBJ_FLAG_HIDDEN);
     }
 #endif
@@ -1051,7 +994,7 @@ lv_result_t tablet_volc_create(lv_obj_t *main)
         goto ERROR;
     }
 
-    /* 状态胶囊：顶栏下方左侧（顶栏右上是返回键、中间是标题） */
+    /* Status pill: below the top bar on the left. */
     {
         lv_obj_t *pill = volc_create_float_pill(window, GUI_SCALE(96), GUI_SCALE_VER(36));
 
@@ -1071,7 +1014,7 @@ lv_result_t tablet_volc_create(lv_obj_t *main)
         }
     }
 
-    /* 视频切换键：右上角（顶栏下方，与左侧状态胶囊对称），高亮=视频模式 */
+    /* Video toggle: below the top bar on the right. Highlight means video mode. */
     {
         lv_font_t *font;
         ctx->btn_cam = lv_button_create(window);
@@ -1103,7 +1046,7 @@ lv_result_t tablet_volc_create(lv_obj_t *main)
     create_chat_panel(ctx, window);
     create_ptt_button(ctx, window);
 
-    /* 右下角署名：小字灰色，常驻（Home 条上方） */
+    /* Bottom-right credit: small gray text above the Home bar. */
     {
         lv_obj_t *brand = lv_label_create(window);
 
@@ -1126,7 +1069,7 @@ lv_result_t tablet_volc_create(lv_obj_t *main)
         goto ERROR;
     lv_timer_ready(ctx->ui_timer);
 
-    /* 应用默认模式（文本）：隐藏预览、对话区排左上角、上行画面关、不注册预览流 */
+    /* Apply the default text mode: hide preview, place chat at top left, and do not register preview. */
     volc_mode_apply(ctx);
     lv_obj_invalidate(window);
     lv_refr_now(lv_display_get_default());

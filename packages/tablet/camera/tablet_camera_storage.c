@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -32,16 +33,35 @@ int tablet_album_is_ready(void)
 
     if (stat(TABLET_ALBUM_INSTALL_MARKER, &st) != 0 || !S_ISDIR(st.st_mode))
         return 0;
-    if (access("/mnt", W_OK) != 0)
-        return 0;
     return 1;
+}
+
+/* The kernel remounts a damaged FAT read-only; existing files stay readable. */
+int tablet_album_can_save(void)
+{
+    return tablet_album_is_ready() && access("/mnt", W_OK) == 0;
+}
+
+int tablet_album_subdir_path(const char *subdir, char *out_path, size_t out_len)
+{
+    struct stat st;
+
+    if (!subdir || !out_path || out_len < 2)
+        return -1;
+    if (!tablet_album_is_ready())
+        return -1;
+    if (snprintf(out_path, out_len, "%s/%s", TABLET_ALBUM_ROOT, subdir) >= (int)out_len)
+        return -1;
+    if (stat(out_path, &st) != 0 || !S_ISDIR(st.st_mode))
+        return -1;
+    return 0;
 }
 
 int tablet_album_ensure_subdir(const char *subdir, char *out_path, size_t out_len)
 {
     if (!subdir || !out_path || out_len < 2)
         return -1;
-    if (!tablet_album_is_ready())
+    if (!tablet_album_can_save())
         return -1;
     if (mkdir_one(TABLET_ALBUM_ROOT) != 0)
         return -1;

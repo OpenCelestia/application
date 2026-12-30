@@ -250,7 +250,7 @@ int tablet_camera_take_photo(char *out_path, size_t out_len)
     int ret;
     int stream_idx;
 
-    if (!tablet_album_is_ready())
+    if (!tablet_album_can_save())
         return TABLET_ALBUM_ERR_NOT_READY;
 
     if (tablet_album_ensure_subdir(TABLET_PHOTO_SUBDIR, dir, sizeof(dir)) != 0)
@@ -332,7 +332,7 @@ int tablet_camera_record_start(void)
     if (s_recording)
         return 0;
 
-    if (!tablet_album_is_ready())
+    if (!tablet_album_can_save())
         return TABLET_ALBUM_ERR_NOT_READY;
 
     if (tablet_album_ensure_subdir(TABLET_RECORD_SUBDIR, dir, sizeof(dir)) != 0)
